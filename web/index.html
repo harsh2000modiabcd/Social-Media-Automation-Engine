@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finance Doc Studio — 24h Viral Documentary Engine</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = {
+  darkMode: 'class',
+  theme: { extend: {
+    colors: { ink: '#0B0D10', panel: '#12151A', line: '#20252D', paper: '#F5F5F7', gold: '#F5B041', crimson: '#FF3B6B', muted: '#8A919E' },
+    fontFamily: { sans: ['"Segoe UI"', 'Inter', 'system-ui', 'sans-serif'], mono: ['Consolas', 'ui-monospace', 'monospace'] }
+  } }
+}
+</script>
+<style>
+  body { background:#0B0D10; background-image: linear-gradient(#14181e 1px, transparent 1px), linear-gradient(90deg, #14181e 1px, transparent 1px); background-size: 48px 48px; }
+  .card { background: rgba(18,21,26,.92); border:1px solid #20252D; border-radius: 16px; }
+  .btn { transition: all .15s ease; }
+  .btn:disabled { opacity:.4; cursor:not-allowed; }
+  .field { background:#0B0D10; border:1px solid #2A3038; border-radius:10px; color:#F5F5F7; width:100%; padding:10px 12px; font-size:14px; }
+  .field:focus { outline:none; border-color:#F5B041; box-shadow:0 0 0 3px rgba(245,176,65,.15); }
+  .switch { width:46px; height:26px; border-radius:999px; background:#2A3038; position:relative; transition:.2s; flex-shrink:0; }
+  .switch::after { content:''; position:absolute; top:3px; left:3px; width:20px; height:20px; border-radius:50%; background:#F5F5F7; transition:.2s; }
+  .switch.on { background:#F5B041; } .switch.on::after { left:23px; background:#0B0D10; }
+  .step { border:1px solid #2A3038; color:#8A919E; }
+  .step.active { border-color:#F5B041; color:#F5B041; box-shadow:0 0 0 3px rgba(245,176,65,.12); }
+  .step.done { border-color:#2F6F4F; color:#6EE7A8; background:rgba(46,125,80,.12); }
+  .step.err { border-color:#FF3B6B; color:#FF3B6B; }
+  .pulse-dot { animation: pulse 1.4s infinite; } @keyframes pulse { 50% { opacity:.25 } }
+  ::-webkit-scrollbar { width:8px; height:8px } ::-webkit-scrollbar-thumb { background:#2A3038; border-radius:8px }
+  .stripe { background: repeating-linear-gradient(45deg, rgba(245,176,65,.9) 0 12px, rgba(245,176,65,.65) 12px 24px); background-size: 34px 34px; animation: move 1s linear infinite; }
+  @keyframes move { to { background-position: 34px 0 } }
+</style>
+</head>
+<body class="text-paper font-sans min-h-screen">
+
+<!-- ============================== HEADER -->
+<header class="sticky top-0 z-30 border-b border-line bg-ink/90 backdrop-blur">
+  <div class="max-w-[1500px] mx-auto px-5 h-16 flex items-center gap-4">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-lg bg-gold text-ink grid place-items-center font-black text-xl">₹</div>
+      <div class="leading-tight">
+        <div class="font-black tracking-wide text-[15px]">FINANCE DOC STUDIO</div>
+        <div class="text-[11px] text-muted font-mono">24H VIRAL DOCUMENTARY ENGINE</div>
+      </div>
+    </div>
+    <div class="hidden md:flex items-center gap-2 ml-6 text-xs font-mono text-muted">
+      <span class="w-2 h-2 rounded-full bg-crimson pulse-dot"></span><span id="clock">—</span>
+    </div>
+    <div class="flex-1"></div>
+    <div id="keyDots" class="hidden lg:flex items-center gap-3 text-[11px] font-mono text-muted"></div>
+    <div class="flex items-center gap-3 card px-3 py-2">
+      <div class="leading-tight text-right">
+        <div class="text-xs font-semibold">Auto-schedule 9:00 AM IST</div>
+        <div id="countdown" class="text-[11px] font-mono text-muted">Off</div>
+      </div>
+      <button id="schedSwitch" class="switch" title="Run automatically every day at 9:00 AM IST" aria-label="Toggle daily schedule"></button>
+    </div>
+    <button id="gearBtn" class="btn w-10 h-10 card grid place-items-center hover:border-gold" title="Settings" aria-label="Settings">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+  </div>
+</header>
+
+<div class="max-w-[1500px] mx-auto px-5 py-5 grid grid-cols-12 gap-5">
+
+  <!-- ============================== HISTORY SIDEBAR -->
+  <aside class="col-span-12 lg:col-span-2">
+    <div class="card p-3 lg:sticky lg:top-20">
+      <div class="flex items-center justify-between px-1 mb-2">
+        <div class="text-xs font-mono text-muted tracking-wider">CASE FILES</div>
+        <button id="refreshHist" class="text-[11px] text-muted hover:text-gold font-mono">↻</button>
+      </div>
+      <div id="history" class="space-y-1 max-h-[75vh] overflow-y-auto pr-1"></div>
+    </div>
+  </aside>
+
+  <!-- ============================== MAIN -->
+  <main class="col-span-12 lg:col-span-10 space-y-5">
+
+    <!-- Generate panel -->
+    <section class="card p-5">
+      <div class="flex flex-wrap items-start gap-5">
+        <div class="flex-1 min-w-[260px]">
+          <div class="text-xs font-mono text-muted tracking-wider">TODAY'S RUN · <span id="todayLbl"></span></div>
+          <h1 class="text-2xl font-black mt-1">Make today's viral finance documentary</h1>
+          <p class="text-sm text-muted mt-1">Pulls last-24h Indian &amp; global finance news, scores it on 4 viral triggers, writes a 4-beat Hinglish script, voices it and edits a 1080×1920 Short with captions, cover and QC.</p>
+          <div id="modeBanner" class="hidden mt-3 text-xs rounded-lg border border-gold/40 bg-gold/10 text-gold px-3 py-2"></div>
+        </div>
+        <div class="flex flex-col sm:flex-row gap-3">
+          <button id="btnAuto" class="btn px-5 py-4 rounded-xl bg-gold text-ink font-black hover:brightness-110 text-left">
+            <div class="text-[15px]">⚡ 1-Click Auto Generate &amp; Render</div>
+            <div class="text-[11px] font-semibold opacity-70">Full end-to-end run · uses TTS credits</div>
+          </button>
+          <button id="btnDraft" class="btn px-5 py-4 rounded-xl border border-gold text-gold font-black hover:bg-gold/10 text-left">
+            <div class="text-[15px]">✎ Draft Script First</div>
+            <div class="text-[11px] font-semibold opacity-70">News + script + captions · zero TTS credits</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- progress -->
+      <div id="progressWrap" class="mt-5 hidden">
+        <div class="grid grid-cols-3 md:grid-cols-6 gap-2 text-[11px] font-mono" id="steps"></div>
+        <div class="mt-4 h-2.5 rounded-full bg-line overflow-hidden"><div id="bar" class="h-full stripe rounded-full" style="width:0%"></div></div>
+        <div class="mt-2 flex items-center justify-between gap-3">
+          <div id="statusMsg" class="text-sm"></div>
+          <div class="flex items-center gap-3">
+            <button id="toggleLog" class="text-xs font-mono text-muted hover:text-gold">show log ▾</button>
+            <button id="btnCancel" class="hidden text-xs font-mono text-crimson hover:underline">cancel</button>
+          </div>
+        </div>
+        <pre id="log" class="hidden mt-3 max-h-64 overflow-auto text-[11px] leading-relaxed font-mono bg-ink border border-line rounded-lg p-3 text-muted whitespace-pre-wrap"></pre>
+      </div>
+    </section>
+
+    <!-- Empty state -->
+    <section id="emptyState" class="card p-10 text-center hidden">
+      <div class="text-5xl mb-3">🗂️</div>
+      <div class="font-bold text-lg">No case file for <span id="emptyDate"></span> yet</div>
+      <div class="text-sm text-muted mt-1">Click <b class="text-gold">1-Click Auto Generate</b> or <b class="text-gold">Draft Script First</b> above.</div>
+    </section>
+
+    <!-- Draft editor -->
+    <section id="draftPanel" class="card p-5 hidden">
+      <div class="flex flex-wrap items-center gap-3 justify-between">
+        <div>
+          <div class="text-xs font-mono text-muted tracking-wider">SCRIPT DESK · <span id="draftDate"></span></div>
+          <h2 class="text-xl font-black mt-1" id="draftTopic">Review &amp; edit before spending credits</h2>
+          <div class="text-xs text-muted mt-1" id="draftStory"></div>
+        </div>
+        <div class="text-right">
+          <div id="counter" class="font-mono text-sm"></div>
+          <div class="text-[11px] text-muted">target 120–135 words · hard cap 850 chars</div>
+        </div>
+      </div>
+
+      <div class="grid md:grid-cols-2 gap-4 mt-4">
+        <div class="space-y-3">
+          <label class="block"><span class="text-xs font-mono text-crimson">0–3s · SHOCK HOOK</span>
+            <textarea data-beat="hook" rows="2" class="field mt-1 beat"></textarea></label>
+          <label class="block"><span class="text-xs font-mono text-gold">3–12s · OPEN LOOP (answer withheld)</span>
+            <textarea data-beat="open_loop" rows="3" class="field mt-1 beat"></textarea></label>
+          <label class="block"><span class="text-xs font-mono text-crimson">48–58s · PAYOFF TWIST (no like/subscribe)</span>
+            <textarea data-beat="payoff" rows="3" class="field mt-1 beat"></textarea></label>
+        </div>
+        <div class="space-y-3">
+          <label class="block"><span class="text-xs font-mono text-gold">12–24s · EVIDENCE 01</span>
+            <textarea data-beat="ev0" rows="3" class="field mt-1 beat"></textarea></label>
+          <label class="block"><span class="text-xs font-mono text-gold">24–36s · EVIDENCE 02</span>
+            <textarea data-beat="ev1" rows="3" class="field mt-1 beat"></textarea></label>
+          <label class="block"><span class="text-xs font-mono text-crimson">36–48s · EVIDENCE 03 (most shocking)</span>
+            <textarea data-beat="ev2" rows="3" class="field mt-1 beat"></textarea></label>
+        </div>
+      </div>
+
+      <div class="grid md:grid-cols-2 gap-4 mt-5">
+        <div class="space-y-3">
+          <div class="text-xs font-mono text-muted tracking-wider">YOUTUBE SHORTS TITLES (&lt;55 chars)</div>
+          <div id="titleInputs" class="space-y-2"></div>
+          <label class="block"><span class="text-xs font-mono text-muted">COVER 3-WORD SHOCK HOOK</span>
+            <input id="hookWords" class="field mt-1 uppercase font-bold" maxlength="28"></label>
+        </div>
+        <div class="space-y-3">
+          <label class="block"><span class="text-xs font-mono text-muted">CAPTION · 1-LINE SCROLL-STOPPER</span>
+            <input id="capHook" class="field mt-1"></label>
+          <div class="text-xs font-mono text-muted">3 TAKEAWAYS</div>
+          <div id="takeInputs" class="space-y-2"></div>
+          <div class="grid grid-cols-3 gap-2">
+            <label class="block col-span-1"><span class="text-xs font-mono text-muted">COMMENT WORD</span>
+              <input id="trigger" class="field mt-1 uppercase font-bold" maxlength="14"></label>
+            <label class="block col-span-2"><span class="text-xs font-mono text-muted">6 HASHTAGS</span>
+              <input id="tags" class="field mt-1 font-mono text-[13px]"></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap gap-3 justify-end mt-5">
+        <button id="btnSave" class="btn px-4 py-3 rounded-xl border border-line hover:border-gold font-semibold">Save Draft</button>
+        <button id="btnApprove" class="btn px-5 py-3 rounded-xl bg-gold text-ink font-black hover:brightness-110">✓ Approve &amp; Render Video</button>
+      </div>
+    </section>
+
+    <!-- Studio preview -->
+    <section id="studioPanel" class="grid grid-cols-12 gap-5 hidden">
+      <div class="col-span-12 xl:col-span-4">
+        <div class="card p-4">
+          <div class="flex items-center justify-between mb-3">
+            <div class="text-xs font-mono text-muted tracking-wider">FINAL CUT · <span id="studioDate"></span></div>
+            <span id="qcBadge" class="text-[11px] font-mono px-2 py-0.5 rounded"></span>
+          </div>
+          <div class="mx-auto rounded-xl overflow-hidden border border-line bg-black" style="aspect-ratio:9/16; max-height:72vh">
+            <video id="player" class="w-full h-full" controls playsinline preload="metadata"></video>
+          </div>
+          <div class="grid grid-cols-2 gap-2 mt-3">
+            <a id="dlVideo" class="btn text-center px-3 py-2.5 rounded-lg bg-gold text-ink font-bold text-sm hover:brightness-110">⬇ Download MP4</a>
+            <a id="dlCover" class="btn text-center px-3 py-2.5 rounded-lg border border-gold text-gold font-bold text-sm hover:bg-gold/10">⬇ Download Cover JPG</a>
+          </div>
+          <div id="voiceInfo" class="text-[11px] font-mono text-muted mt-2 text-center"></div>
+          <button id="btnRerender" class="btn w-full mt-2 text-xs font-mono text-muted hover:text-gold">✎ edit script &amp; re-render (voice cached if unchanged)</button>
+        </div>
+      </div>
+
+      <div class="col-span-12 xl:col-span-8 space-y-4">
+        <div class="grid md:grid-cols-[180px_1fr] gap-4">
+          <div class="card p-3">
+            <div class="text-xs font-mono text-muted mb-2">COVER</div>
+            <img id="coverImg" class="w-full rounded-lg border border-line" alt="Cover">
+          </div>
+          <div class="card p-4">
+            <div class="flex items-center justify-between">
+              <div class="text-xs font-mono text-muted tracking-wider">TITLES</div>
+            </div>
+            <div id="titlesOut" class="space-y-2 mt-2"></div>
+          </div>
+        </div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="card p-4">
+            <div class="flex items-center justify-between"><div class="text-xs font-mono text-muted">INSTAGRAM / FB CAPTION</div>
+              <button class="copyBtn text-xs font-bold text-gold hover:underline" data-copy="caption">Copy</button></div>
+            <pre id="captionOut" class="mt-2 text-sm whitespace-pre-wrap font-sans leading-relaxed"></pre>
+          </div>
+          <div class="space-y-4">
+            <div class="card p-4">
+              <div class="flex items-center justify-between"><div class="text-xs font-mono text-muted">HASHTAGS (6)</div>
+                <button class="copyBtn text-xs font-bold text-gold hover:underline" data-copy="hashtags">Copy</button></div>
+              <div id="tagsOut" class="mt-2 flex flex-wrap gap-2"></div>
+            </div>
+            <div class="card p-4">
+              <div class="flex items-center justify-between"><div class="text-xs font-mono text-muted">SCRIPT · <span id="scriptCount"></span></div>
+                <button class="copyBtn text-xs font-bold text-gold hover:underline" data-copy="script">Copy</button></div>
+              <p id="scriptOut" class="mt-2 text-sm leading-relaxed text-paper/90 max-h-48 overflow-y-auto"></p>
+            </div>
+          </div>
+        </div>
+        <div class="card p-4">
+          <button id="qcToggle" class="w-full flex items-center justify-between">
+            <span class="text-xs font-mono text-muted tracking-wider">SELF-QC REPORT · FRAMES 00:01 / 00:15 / 00:35 / 00:52</span>
+            <span id="qcArrow" class="text-muted">▸</span>
+          </button>
+          <div id="qcBody" class="hidden mt-3">
+            <div id="qcFrames" class="grid grid-cols-2 md:grid-cols-4 gap-3"></div>
+            <ul id="qcChecks" class="mt-4 space-y-1 text-xs font-mono"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ============================== SETTINGS MODAL -->
+<div id="settingsModal" class="fixed inset-0 z-50 hidden">
+  <div class="absolute inset-0 bg-black/70" data-close></div>
+  <div class="relative max-w-lg mx-auto mt-16 card p-6 shadow-2xl">
+    <div class="flex items-center justify-between">
+      <h3 class="text-lg font-black">Settings</h3>
+      <button data-close class="text-muted hover:text-paper text-xl" aria-label="Close">✕</button>
+    </div>
+    <p class="text-xs text-muted mt-1">Saved to <span class="font-mono">.env</span> on this PC. Leave a secret blank to keep its current value.</p>
+    <form id="settingsForm" class="space-y-3 mt-4">
+      <div id="settingsFields" class="space-y-3"></div>
+      <div class="border-t border-line pt-3">
+        <label class="flex items-center gap-3 text-sm">
+          <input type="checkbox" id="winTask" class="w-4 h-4 accent-[#F5B041]">
+          <span>Also register Windows Scheduled Task <span class="font-mono text-gold">FinanceDocDaily9AM</span><br>
+          <span class="text-[11px] text-muted">Runs at 9:00 AM IST even when the studio is closed (needs the schedule toggle on).</span></span>
+        </label>
+      </div>
+      <div class="flex gap-2 justify-end pt-2">
+        <button type="button" id="tgTest" class="btn px-3 py-2 rounded-lg border border-line text-sm hover:border-gold">Test Telegram</button>
+        <button type="submit" class="btn px-4 py-2 rounded-lg bg-gold text-ink font-bold text-sm">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- frame lightbox -->
+<div id="lightbox" class="fixed inset-0 z-50 hidden bg-black/85 grid place-items-center p-6 cursor-zoom-out">
+  <img id="lightImg" class="max-h-[92vh] rounded-lg border border-line" alt="QC frame">
+</div>
+
+<div id="toast" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 hidden px-4 py-2.5 rounded-lg text-sm font-semibold shadow-xl"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const STAGES = [['trends','NEWS'],['script','SCRIPT'],['voice','VOICE + SFX'],['render','EDIT'],['deliver','QC + DELIVER'],['done','READY']];
+let S = { today:null, date:null, running:false, day:null, schedule:null, pollT:null, lastState:null, editing:false };
+
+function esc(t){ return String(t ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function toast(msg, kind='ok'){
+  const t = $('#toast'); t.textContent = msg;
+  t.className = 'fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-lg text-sm font-semibold shadow-xl ' +
+    (kind==='err' ? 'bg-crimson text-white' : 'bg-gold text-ink');
+  clearTimeout(t._t); t._t = setTimeout(()=>t.classList.add('hidden'), 3200);
+}
+async function api(path, opts={}){
+  const r = await fetch(path, { headers:{'Content-Type':'application/json'}, ...opts });
+  let j = {}; try { j = await r.json(); } catch(e){}
+  if(!r.ok) throw new Error(j.detail || ('HTTP '+r.status));
+  return j;
+}
+const words = t => (t.trim().match(/\S+/g)||[]).length;
+function copyText(txt){ navigator.clipboard.writeText(txt).then(()=>toast('Copied ✓'), ()=>toast('Copy failed','err')); }
+
+/* ---------------- clock + countdown */
+function tickClock(){
+  const now = new Date();
+  $('#clock').textContent = now.toLocaleString('en-IN',{timeZone:'Asia/Kolkata', weekday:'short', day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', second:'2-digit'}) + ' IST';
+  const sc = S.schedule;
+  if(sc && sc.enabled && sc.next_run){
+    let secs = Math.max(0, Math.floor((new Date(sc.next_run) - now)/1000));
+    const h = Math.floor(secs/3600), m = Math.floor((secs%3600)/60);
+    $('#countdown').innerHTML = `Next run in <span class="text-gold">${h}h ${m}m</span>` + (sc.will_skip_next ? ' · <span class="text-emerald-400">today done → skip</span>' : '');
+  } else $('#countdown').textContent = 'Off';
+}
+setInterval(tickClock, 1000);
+
+/* ---------------- schedule */
+function renderSchedule(sc){
+  S.schedule = sc;
+  $('#schedSwitch').classList.toggle('on', !!sc.enabled);
+  $('#winTask').checked = !!sc.windows_task;
+  tickClock();
+}
+$('#schedSwitch').onclick = async () => {
+  const want = !(S.schedule && S.schedule.enabled);
+  try {
+    const sc = await api('/api/schedule', {method:'POST', body: JSON.stringify({enabled: want, windows_task: $('#winTask').checked})});
+    renderSchedule(sc);
+    toast(want ? 'Daily 9:00 AM IST auto-run ON' + (sc.note ? ' · '+sc.note : '') : 'Auto-schedule OFF' + (sc.note ? ' · '+sc.note : ''));
+  } catch(e){ toast(e.message,'err'); }
+};
+
+/* ---------------- history */
+async function loadHistory(){
+  const h = await api('/api/history');
+  const box = $('#history');
+  const days = h.days.slice();
+  if(!days.find(d => d.date === h.today)) days.unshift({date:h.today, topic:'Not generated yet', has_video:false, has_draft:false, state:''});
+  box.innerHTML = days.map(d => {
+    const sel = d.date === S.date;
+    const badge = d.has_video ? '<span class="text-emerald-400">● video</span>' : d.has_draft ? '<span class="text-gold">● draft</span>' : '<span class="text-muted">○ empty</span>';
+    return `<button data-date="${d.date}" class="hist w-full text-left px-2.5 py-2 rounded-lg border ${sel?'border-gold bg-gold/10':'border-transparent hover:border-line hover:bg-white/[.02]'}">
+      <div class="flex items-center justify-between text-[12px] font-mono"><span class="${sel?'text-gold':''}">${d.date}${d.date===h.today?' · today':''}</span></div>
+      <div class="text-[11px] text-muted truncate">${esc(d.hook || d.topic || '')}</div>
+      <div class="text-[10px] font-mono mt-0.5">${badge}</div></button>`;
+  }).join('');
+  $$('.hist').forEach(b => b.onclick = () => selectDate(b.dataset.date));
+}
+$('#refreshHist').onclick = loadHistory;
+
+/* ---------------- status + progress */
+function renderSteps(st, running){
+  const stage = st.stage || '';
+  const idx = STAGES.findIndex(s => s[0] === stage);
+  const isErr = st.state === 'error';
+  const doneAll = st.state === 'done';
+  const draftReady = st.state === 'draft_ready';
+  $('#steps').innerHTML = STAGES.map((s,i) => {
+    let cls = '';
+    if(doneAll) cls = 'done';
+    else if(draftReady) cls = i <= 1 ? 'done' : '';
+    else if(i < idx) cls = 'done';
+    else if(i === idx) cls = isErr ? 'err' : (running ? 'active' : '');
+    return `<div class="step ${cls} rounded-lg px-2 py-2 text-center">${String(i+1).padStart(2,'0')} · ${s[1]}</div>`;
+  }).join('');
+}
+async function poll(){
+  clearTimeout(S.pollT);
+  try {
+    const r = await api('/api/status' + (S.date ? '?date='+S.date : ''));
+    S.today = r.today; $('#todayLbl').textContent = r.today;
+    if(!S.date) S.date = r.today;
+    S.running = r.running;
+    renderSchedule(r.schedule);
+    renderKeys(r.keys);
+    const st = r.status || {};
+    const show = r.running || (st.state && st.state !== 'done') || (st.state==='done' && S.lastState==='running');
+    $('#progressWrap').classList.toggle('hidden', !show && !r.running && !st.state);
+    renderSteps(st, r.running);
+    $('#bar').style.width = (st.progress || 0) + '%';
+    $('#bar').className = 'h-full rounded-full ' + (r.running ? 'stripe' : st.state==='error' ? 'bg-crimson' : 'bg-emerald-500');
+    $('#statusMsg').innerHTML = st.state ? `<span class="${st.state==='error'?'text-crimson':st.state==='done'?'text-emerald-400':'text-paper'}">${esc(st.message||'')}</span>` : '';
+    $('#log').textContent = (r.log || []).join('\n'); $('#log').scrollTop = 1e9;
+    $('#btnCancel').classList.toggle('hidden', !r.running);
+    ['#btnAuto','#btnDraft','#btnApprove','#btnSave'].forEach(b => $(b).disabled = r.running);
+    if(S.lastState && S.lastState !== st.state && !r.running){
+      if(st.state === 'done') toast('Video ready 🎬');
+      if(st.state === 'draft_ready') toast('Draft ready — review & approve');
+      if(st.state === 'error') toast('Run failed: ' + (st.message||''), 'err');
+      await loadDay(S.date); loadHistory();
+    }
+    S.lastState = r.running ? 'running' : st.state;
+  } catch(e){ /* server restarting */ }
+  S.pollT = setTimeout(poll, S.running ? 1500 : 8000);
+}
+function renderKeys(k){
+  const dot = (on, label) => `<span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full ${on?'bg-emerald-400':'bg-[#3a404a]'}"></span>${label}</span>`;
+  $('#keyDots').innerHTML = dot(k.gemini,'Gemini') + dot(k.elevenlabs,'ElevenLabs') + dot(k.telegram,'Telegram');
+  const b = $('#modeBanner');
+  const msgs = [];
+  if(!k.gemini) msgs.push('No GEMINI_API_KEY → offline template writer (add it in ⚙ Settings for viral AI scripts).');
+  if(!k.elevenlabs) msgs.push('No ELEVENLABS_API_KEY → free edge-tts voice (en-IN-PrabhatNeural).');
+  b.classList.toggle('hidden', !msgs.length); b.innerHTML = msgs.map(esc).join('<br>');
+}
+$('#toggleLog').onclick = () => { const l=$('#log'); l.classList.toggle('hidden'); $('#toggleLog').textContent = l.classList.contains('hidden') ? 'show log ▾' : 'hide log ▴'; };
+$('#btnCancel').onclick = async () => { if(!confirm('Cancel the current run?')) return; try { await api('/api/cancel',{method:'POST'}); toast('Cancelled'); poll(); } catch(e){ toast(e.message,'err'); } };
+
+async function generate(mode){
+  try {
+    S.date = S.today; S.editing = false;
+    await api('/api/generate', {method:'POST', body: JSON.stringify({mode, date:S.today})});
+    toast(mode==='auto' ? 'Auto run started ⚡' : 'Drafting script…');
+    S.lastState = 'running'; $('#progressWrap').classList.remove('hidden'); loadHistory(); poll();
+  } catch(e){ toast(e.message,'err'); }
+}
+$('#btnAuto').onclick = () => {
+  if(S.day && S.date===S.today && S.day.files && S.day.files.video && !confirm("Today's video already exists. Generate a fresh one (new news fetch + script)?")) return;
+  generate('auto');
+};
+$('#btnDraft').onclick = () => generate('draft');
+
+/* ---------------- day view */
+async function selectDate(d){ S.date = d; S.editing = false; S.lastState = null; await loadDay(d); loadHistory(); poll(); }
+async function loadDay(d){
+  let day = null;
+  try { day = await api('/api/day/' + d); } catch(e){ day = null; }
+  S.day = day;
+  const sc = day && day.script;
+  const hasVid = day && day.files && day.files.video;
+  $('#emptyState').classList.toggle('hidden', !!sc);
+  $('#emptyDate').textContent = d;
+  $('#draftPanel').classList.toggle('hidden', !sc || (hasVid && !S.editing));
+  $('#studioPanel').classList.toggle('hidden', !hasVid);
+  if(sc) fillDraft(d, sc);
+  if(hasVid) fillStudio(d, day);
+}
+function fillDraft(d, sc){
+  $('#draftDate').textContent = d;
+  $('#draftTopic').textContent = sc.topic ? sc.topic : 'Review & edit before spending credits';
+  $('#draftStory').innerHTML = `Story: ${esc(sc.headline)} <span class="text-muted">(${esc(sc.source||'')})</span> · engine: <span class="font-mono">${esc(sc.engine)}</span>`;
+  const b = sc.beats;
+  $$('.beat').forEach(t => { const k = t.dataset.beat; t.value = k.startsWith('ev') ? b.evidence[+k[2]] : b[k]; t.oninput = updateCounter; });
+  $('#titleInputs').innerHTML = [0,1,2].map(i => `<div class="relative"><input class="field pr-14 title-in" maxlength="54" value="${esc(sc.titles[i]||'')}"><span class="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-mono text-muted tcount"></span></div>`).join('');
+  $$('.title-in').forEach(i => { i.oninput = () => i.nextElementSibling.textContent = i.value.length + '/54'; i.oninput(); });
+  $('#takeInputs').innerHTML = [0,1,2].map(i => `<input class="field take-in" value="${esc((sc.takeaways||[])[i]||'')}">`).join('');
+  $('#hookWords').value = sc.hook_words || '';
+  $('#capHook').value = sc.caption_hook || '';
+  $('#trigger').value = sc.comment_trigger || '';
+  $('#tags').value = (sc.hashtags||[]).join(' ');
+  updateCounter();
+}
+function collectBeats(){
+  const v = k => $(`.beat[data-beat="${k}"]`).value.trim();
+  return { hook:v('hook'), open_loop:v('open_loop'), evidence:[v('ev0'),v('ev1'),v('ev2')], payoff:v('payoff') };
+}
+function updateCounter(){
+  const b = collectBeats();
+  const full = [b.hook, b.open_loop, ...b.evidence, b.payoff].join(' ').replace(/\s+/g,' ').trim();
+  const w = words(full), c = full.length;
+  const wOk = w>=120 && w<=135, cOk = c<=850;
+  $('#counter').innerHTML = `<span class="${wOk?'text-emerald-400':'text-gold'}">${w} words</span> · <span class="${cOk?'text-emerald-400':'text-crimson'}">${c}/850 chars</span>`;
+}
+function draftPayload(){
+  return { date:S.date, beats:collectBeats(), titles:$$('.title-in').map(i=>i.value), takeaways:$$('.take-in').map(i=>i.value),
+    hook_words:$('#hookWords').value, caption_hook:$('#capHook').value, comment_trigger:$('#trigger').value,
+    hashtags:$('#tags').value.split(/[\s,]+/).filter(Boolean) };
+}
+$('#btnSave').onclick = async () => { try { const r = await api('/api/draft/save',{method:'POST', body:JSON.stringify(draftPayload())}); toast(`Draft saved · ${r.word_count} words / ${r.char_count} chars`); loadDay(S.date); } catch(e){ toast(e.message,'err'); } };
+$('#btnApprove').onclick = async () => {
+  const c = collectBeats(); const full = [c.hook,c.open_loop,...c.evidence,c.payoff].join(' ');
+  if(full.length > 850 && !confirm('Script is over 850 chars — it will be auto-trimmed before TTS. Continue?')) return;
+  try { await api('/api/approve',{method:'POST', body:JSON.stringify(draftPayload())}); S.editing=false; toast('Approved — rendering 🎬'); S.lastState='running'; $('#progressWrap').classList.remove('hidden'); poll(); }
+  catch(e){ toast(e.message,'err'); }
+};
+$('#btnRerender').onclick = () => { S.editing = true; $('#draftPanel').classList.remove('hidden'); $('#draftPanel').scrollIntoView({behavior:'smooth'}); };
+
+function fillStudio(d, day){
+  const sc = day.script || {}, f = day.files;
+  $('#studioDate').textContent = d;
+  const p = $('#player'); if(p.dataset.src !== f.video){ p.src = f.video; p.dataset.src = f.video; p.poster = f.cover || ''; }
+  $('#dlVideo').href = f.video; $('#dlVideo').download = `finance_short_${d}.mp4`;
+  $('#dlCover').href = f.cover || '#'; $('#dlCover').download = `cover_${d}.jpg`;
+  $('#coverImg').src = f.cover || '';
+  const v = day.voice || {};
+  $('#voiceInfo').textContent = v.engine ? `voice: ${v.engine} · ${v.duration}s · ${v.chars} chars` : '';
+  $('#titlesOut').innerHTML = (sc.titles||[]).map((t,i) => `<div class="flex items-center gap-3 bg-ink border border-line rounded-lg px-3 py-2">
+      <span class="text-[11px] font-mono text-gold">0${i+1}</span><span class="flex-1 text-sm font-semibold">${esc(t)}</span>
+      <span class="text-[10px] font-mono text-muted">${t.length}c</span>
+      <button class="text-xs font-bold text-gold hover:underline" data-title="${i}">Copy</button></div>`).join('');
+  $$('[data-title]').forEach(b => b.onclick = () => copyText(sc.titles[+b.dataset.title]));
+  $('#captionOut').textContent = day.caption || '';
+  $('#tagsOut').innerHTML = (sc.hashtags||[]).map(t => `<span class="px-2 py-1 rounded-md bg-gold/10 border border-gold/30 text-gold text-xs font-mono">${esc(t)}</span>`).join('');
+  $('#scriptOut').innerHTML = esc(sc.script||'');
+  $('#scriptCount').textContent = `${sc.word_count||0} words · ${sc.char_count||0} chars`;
+  const qc = day.qc;
+  const badge = $('#qcBadge');
+  if(qc){ badge.textContent = qc.passed ? 'QC PASSED' : 'QC ISSUES'; badge.className = 'text-[11px] font-mono px-2 py-0.5 rounded ' + (qc.passed ? 'bg-emerald-500/15 text-emerald-400' : 'bg-crimson/15 text-crimson'); }
+  else badge.textContent = '';
+  $('#qcFrames').innerHTML = (f.qc_frames||[]).map(u => `<figure class="text-center"><img src="${u}" class="qcimg w-full rounded-lg border border-line cursor-zoom-in" alt="QC frame"><figcaption class="text-[10px] font-mono text-muted mt-1">${u.match(/qc_(\d+)s/)?.[1] ? '00:'+u.match(/qc_(\d+)s/)[1] : ''}</figcaption></figure>`).join('');
+  $$('.qcimg').forEach(i => i.onclick = () => { $('#lightImg').src = i.src; $('#lightbox').classList.remove('hidden'); });
+  $('#qcChecks').innerHTML = (qc && qc.checks || []).map(c => `<li class="flex gap-2"><span class="${c.ok?'text-emerald-400':'text-crimson'}">${c.ok?'✓':'✗'}</span><span>${esc(c.name)}</span><span class="text-muted">— ${esc(c.detail)}</span></li>`).join('') + (qc ? `<li class="text-muted mt-1">render attempts: ${qc.attempts}</li>` : '');
+}
+$('#qcToggle').onclick = () => { $('#qcBody').classList.toggle('hidden'); $('#qcArrow').textContent = $('#qcBody').classList.contains('hidden') ? '▸' : '▾'; };
+$('#lightbox').onclick = () => $('#lightbox').classList.add('hidden');
+$$('.copyBtn').forEach(b => b.onclick = () => {
+  const sc = (S.day && S.day.script) || {};
+  const map = { caption: S.day && S.day.caption, hashtags: (sc.hashtags||[]).join(' '), script: sc.script };
+  copyText(map[b.dataset.copy] || '');
+});
+
+/* ---------------- settings */
+const FIELDS = [
+  ['GEMINI_API_KEY','Gemini API key','secret','Script writing + viral scoring (gemini-2.5-flash)'],
+  ['ELEVENLABS_API_KEY','ElevenLabs API key','secret','Premium voice (eleven_flash_v2_5). Empty = free edge-tts'],
+  ['ELEVENLABS_VOICE_ID','ElevenLabs voice ID','plain','Optional — default: Adam'],
+  ['TELEGRAM_BOT_TOKEN','Telegram bot token','secret','Optional — auto-send final_short.mp4 + caption'],
+  ['TELEGRAM_CHAT_ID','Telegram chat ID','plain','Your chat / channel ID'],
+];
+async function openSettings(){
+  const s = await api('/api/settings');
+  $('#settingsFields').innerHTML = FIELDS.map(([k,label,kind,help]) => {
+    const cur = s[k] || {};
+    const ph = kind==='secret' ? (cur.set ? `saved ${cur.preview} — type to replace` : 'not set') : 'not set';
+    const val = kind==='plain' ? esc(cur.value||'') : '';
+    return `<label class="block"><div class="flex justify-between"><span class="text-xs font-semibold">${label}</span>
+      <span class="text-[10px] font-mono ${cur.set?'text-emerald-400':'text-muted'}">${cur.set?'● set':'○ empty'}</span></div>
+      <div class="flex gap-2 mt-1"><input name="${k}" type="${kind==='secret'?'password':'text'}" autocomplete="off" class="field font-mono text-[13px]" placeholder="${ph}" value="${val}">
+      ${cur.set ? `<button type="button" data-clear="${k}" class="px-2 text-[11px] font-mono text-muted hover:text-crimson" title="Remove">clear</button>`:''}</div>
+      <div class="text-[11px] text-muted mt-0.5">${help}</div></label>`;
+  }).join('');
+  $$('[data-clear]').forEach(b => b.onclick = async () => {
+    if(!confirm('Remove '+b.dataset.clear+' from .env?')) return;
+    await api('/api/settings',{method:'POST', body:JSON.stringify({clear:[b.dataset.clear]})}); toast('Removed'); openSettings(); poll();
+  });
+  $('#settingsModal').classList.remove('hidden');
+}
+$('#gearBtn').onclick = openSettings;
+$$('[data-close]').forEach(e => e.onclick = () => $('#settingsModal').classList.add('hidden'));
+$('#settingsForm').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const body = {}; new FormData(ev.target).forEach((v,k) => body[k] = v);
+  try {
+    const r = await api('/api/settings',{method:'POST', body:JSON.stringify(body)});
+    const want = $('#winTask').checked;
+    if(S.schedule && want !== !!S.schedule.windows_task){
+      if(want && !S.schedule.enabled) toast('Turn on the 9 AM schedule toggle to register the Windows task','err');
+      else { const sc = await api('/api/schedule',{method:'POST', body:JSON.stringify({enabled:S.schedule.enabled, windows_task:want})}); renderSchedule(sc); if(sc.note) toast(sc.note); }
+    }
+    toast('Saved ' + (r.saved.length ? r.saved.join(', ') : '(no changes)'));
+    $('#settingsModal').classList.add('hidden'); poll();
+  } catch(e){ toast(e.message,'err'); }
+};
+$('#tgTest').onclick = async () => { try { await api('/api/telegram/test',{method:'POST'}); toast('Telegram test sent ✓'); } catch(e){ toast(e.message,'err'); } };
+document.addEventListener('keydown', e => { if(e.key==='Escape'){ $('#settingsModal').classList.add('hidden'); $('#lightbox').classList.add('hidden'); } });
+
+/* ---------------- boot */
+(async () => {
+  const r = await api('/api/status');
+  S.today = r.today; S.date = r.running && r.job ? r.job.date : r.today;
+  if(r.running) S.lastState = 'running';
+  await loadHistory(); await loadDay(S.date); poll();
+})();
+</script>
+</body>
+</html>

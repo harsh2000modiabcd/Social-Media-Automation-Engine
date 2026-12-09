@@ -1,0 +1,16 @@
+fastapi
+uvicorn[standard]
+apscheduler
+pytz
+feedparser
+requests
+yt-dlp
+google-genai
+elevenlabs
+edge-tts
+pillow
+matplotlib
+numpy
+scipy
+moviepy
+python-dotenv

@@ -1,0 +1,17 @@
+# Secrets — API keys live only in .env on this PC
+.env
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Generated at runtime (videos, caches, scheduler state)
+output/
+cache/
+data/
+topic_history.json
+assets/sfx/*.wav
+
+# Local editor / agent settings (contain machine-specific paths)
+.claude/
