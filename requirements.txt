@@ -8,9 +8,13 @@ yt-dlp
 google-genai
 elevenlabs
 edge-tts
-pillow
+pillow>=10,<12
 matplotlib
 numpy
 scipy
 moviepy
 python-dotenv
+reportlab>=4.2,<5
+google-api-python-client
+google-auth-oauthlib
+google-auth-httplib2

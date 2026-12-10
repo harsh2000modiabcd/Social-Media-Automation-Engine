@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytz
@@ -102,7 +103,16 @@ def write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    # Windows refuses the swap while another process (OneDrive sync, the UI polling status) holds the file
+    # open for a moment: retry briefly instead of failing the whole pipeline.
+    for attempt in range(10):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def set_status(date_str: str, **fields) -> dict:
@@ -206,6 +216,67 @@ def similarity(a: str, b: str) -> float:
     return len(ta & tb) / len(ta | tb)
 
 
+# ---------------------------------------------------------------- India-only story filter
+# The channel is "LAST 24 HOURS · INDIA": a story must be about Indian money/markets, never e.g. the Philippine SEC.
+INDIA_MARKERS = re.compile(
+    r"\bindia\b|\bindian\b|\bindia'?s\b|\bbharat|\bsensex\b|\bnifty\b|\brbi\b|\bsebi\b|\bnse\b|\bbse\b|dalal street|"
+    r"\brupee|₹|\brs\.?\s?\d|\bcrore\b|\blakh\b|\bupi\b|\bnpci\b|\bepfo\b|\birdai\b|\bpfrda\b|\bgst\b|\bitr\b|\bcbdt\b|"
+    r"\baadhaar|\bpan card|\bnbfcs?\b|\bdicgc\b|\bamfi\b|\blic\b|\bsbi\b|\bhdfc\b|\bicici\b|axis bank|\bkotak\b|"
+    r"bank of baroda|\bpnb\b|\badani\b|\breliance\b|\btata\b|\binfosys\b|\bwipro\b|\bpaytm\b|\bphonepe\b|\bzerodha\b|"
+    r"\bgroww\b|\bmuthoot\b|manappuram|\bmumbai\b|\bdelhi\b|\bbengaluru\b|\bbangalore\b|\bchennai\b|\bkolkata\b|"
+    r"\bhyderabad\b|\bpune\b|\bahmedabad\b|\bgujarat\b|\bmaharashtra\b|\bkerala\b|tamil nadu|\bkarnataka\b|"
+    r"uttar pradesh|\brajasthan\b|\bpunjab\b|\bbihar\b|\bsitharaman\b|\bmodi\b|finance ministry|\bdalal\b|\bril\b|"
+    r"enforcement directorate|\bppf\b|\bscss\b|post office|advance tax|\bnifty\d*|\bkbc\b",
+    re.I,
+)
+FOREIGN_MARKERS = re.compile(
+    r"philippine|\bpakistan|\bbangladesh|sri lanka|\bnepal|\bnigeria|\bkenya|\bghana|south africa|\bmalaysia|"
+    r"\bindonesia|\bsingapore\b|\bvietnam|\bthailand|\bchina\b|\bchinese\b|\bjapan|\bkorea|\bbritain|\bbritish\b|"
+    r"\bu\.?k\.?\b|\baustralia|\bcanada|\bcanadian\b|\beurozone\b|\beuropean\b|\bgermany|\bfrance\b|\bdubai\b|\buae\b|"
+    r"\bsaudi|\bus sec\b|\bnasdaq\b|\bdow jones\b|\bs&p 500\b|\bftse\b|\bnikkei\b|\bhang seng\b|\bkospi\b|"
+    r"\bpeso\b|\bringgit\b|\bnaira\b|\byuan\b|\byen\b|\brba\b|\becb\b|\bbank of england\b|\brappler\b|\binquirer\b",
+    re.I,
+)
+# Global context (Fed, Wall Street): fine when the headline has an Indian angle ("...impact on Indian SIPs"),
+# disqualifying when it doesn't.
+GLOBAL_MARKERS = re.compile(r"federal reserve|\bus fed\b|\bfed\b|\bfomc\b|\bwall street\b|\btrump\b|white house|"
+                            r"\bu\.s\.\b|\bamerican\b|\bbitcoin\b|\bcrypto market", re.I)
+INDIAN_SOURCES = re.compile(
+    r"economic times|\bet now\b|etbfsi|\bet\b|moneycontrol|\bmint\b|livemint|business standard|hindustan times|"
+    r"times of india|\bndtv|india today|the hindu|businessline|financial express|cnbc-?tv18|zee business|news18|"
+    r"indian express|deccan herald|firstpost|business today|outlook|the print|theprint|scroll|\babp\b|aaj tak|"
+    r"free press journal|republic|upstox|groww|cafemutual|value research|bankbazaar|tribune|telegraph india|"
+    r"\bdna\b|zee news|navbharat|dainik|amar ujala|jagran|lokmat|\bpti\b|\bians\b|\bani\b|newsdrum|devdiscourse|"
+    r"angel one|5paisa|trade brains|inc42|entrackr|the morning context|goodreturns|kotak neo|caclubindia|"
+    r"economictimes|indiatimes|etv bharat|\bbharat\b|live ?law|newsx|udayavani|news karnataka|inshorts|mathrubhumi|"
+    r"news on air|dailyhunt|news mobile|open magazine|storyboard18|equitymaster|business upturn|moneylife|"
+    r"\bindia\b",
+    re.I,
+)
+SOCIAL_SOURCES = re.compile(r"facebook|instagram|youtube|\bx\.com\b|^x$|twitter|linkedin|reddit|threads|tiktok|quora|"
+                            r"medium\.com|^medium$|pinterest|telegram", re.I)
+
+
+def india_score(title: str, source: str = "") -> tuple[int, int, int]:
+    """(India markers, foreign-country markers, global-context markers) found in a headline."""
+    t = title or ""
+    return (len(INDIA_MARKERS.findall(t)), len(FOREIGN_MARKERS.findall(f"{t} {source or ''}")),
+            len(GLOBAL_MARKERS.findall(t)))
+
+
+def is_india_story(title: str, source: str = "") -> bool:
+    """Strict India filter.
+    * social-media posts never qualify (no verifiable outlet)
+    * with an Indian marker (Sensex, RBI, ₹, crore, India...): Indian markers must outnumber foreign-country ones
+    * without one: only from a known Indian outlet, and with no foreign or global-only (Fed / Wall Street) marker"""
+    if not title or SOCIAL_SOURCES.search(source or ""):
+        return False
+    ind, foreign, glob = india_score(title, source)
+    if ind:                                  # ties go to Indian outlets ("Sensex, Nifty outlook: DJIA, Nasdaq...")
+        return ind > foreign or (ind == foreign and bool(INDIAN_SOURCES.search(source or "")))
+    return foreign == 0 and glob == 0 and bool(INDIAN_SOURCES.search(source or ""))
+
+
 def is_money_token(word: str) -> bool:
     w = word.lower().strip(".,!?:;\"'()")
     return bool(re.search(r"[0-9₹%$]", w)) or w in GOLD_HINTS
@@ -214,6 +285,72 @@ def is_money_token(word: str) -> bool:
 def is_pink_token(word: str, extra: set[str] | None = None) -> bool:
     w = word.lower().strip(".,!?:;\"'()")
     return w in PINK_WORDS or (extra is not None and w in extra)
+
+
+# ---------------------------------------------------------------- TTS pronunciation
+# Captions always show the script as written; only the text sent to TTS is rewritten.
+ACRONYMS = {
+    "ED": "E.D.", "RBI": "R.B.I.", "CBI": "C.B.I.", "UPI": "U.P.I.", "EMI": "E.M.I.", "EMIs": "E.M.I.s",
+    "GST": "G.S.T.", "FD": "F.D.", "FDs": "F.D.s", "IPO": "I.P.O.", "NBFC": "N.B.F.C.", "KYC": "K.Y.C.",
+    "NPA": "N.P.A.", "MDR": "M.D.R.", "NPCI": "N.P.C.I.", "ETF": "E.T.F.", "SIP": "S.I.P.", "SIPs": "S.I.P.s",
+    "DICGC": "D.I.C.G.C.", "OTP": "O.T.P.", "ITR": "I.T.R.", "TDS": "T.D.S.", "FII": "F.I.I.", "FIIs": "F.I.I.s",
+}
+CASE_INSENSITIVE = {"sebi": "Sebi"}
+# Hindi "par" (पर): the spelling "par"/"pur" drifts to "paar"/"por"; "parr" keeps the short vowel.
+# Hindi "hi" (ही): read as English "high" unless spelled "hee". Whole words only.
+# "bade" (बड़े) -> not English "bayd"; "faislon" (फ़ैसलों) -> not "face lawn"; "band" (बंद) -> not music "band".
+PHONETIC = {"par": "parr", "uspar": "usparr", "ispar": "isparr", "jispar": "jisparr", "hi": "hee",
+            "bade": "badey", "faislon": "fais-lon", "band": "bund"}
+SPOKEN_OVERRIDES = {"1930": "one nine three zero"}   # cyber-fraud helpline is read digit by digit
+_ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+         "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+_TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+_TOKEN_SPLIT = re.compile(r"^([\"'(\[]*)(.*?)([\"')\].,!?:;]*)$", re.S)
+
+
+def _two_digits(n: int) -> str:
+    if n < 20:
+        return _ONES[n]
+    return _TENS[n // 10] + ("-" + _ONES[n % 10] if n % 10 else "")
+
+
+def year_words(y: int) -> str:
+    """2026 -> 'twenty twenty-six', 2005 -> 'two thousand five', 1999 -> 'nineteen ninety-nine'."""
+    hi, lo = divmod(y, 100)
+    if 2000 <= y <= 2009:
+        return "two thousand" + (f" {_ONES[lo]}" if lo else "")
+    if lo == 0:
+        return f"{_two_digits(hi)} hundred"
+    return f"{_two_digits(hi)} " + (f"oh {_ONES[lo]}" if lo < 10 else _two_digits(lo))
+
+
+def pronounce_token(word: str) -> str:
+    """Pronunciation fix for one script token (punctuation is preserved)."""
+    m = _TOKEN_SPLIT.match(word)
+    pre, core, post = (m.group(1), m.group(2), m.group(3)) if m else ("", word, "")
+    poss = ""
+    if core.endswith(("'s", "’s")):
+        core, poss = core[:-2], core[-2:]
+    if core in ACRONYMS:
+        new = ACRONYMS[core]
+        if new.endswith(".") and post.startswith("."):
+            post = post[1:]
+        core = new
+    elif core.lower() in CASE_INSENSITIVE:
+        core = CASE_INSENSITIVE[core.lower()]
+    elif core.lower() in PHONETIC:
+        rep = PHONETIC[core.lower()]
+        core = rep.capitalize() if core[:1].isupper() else rep
+    elif core in SPOKEN_OVERRIDES:
+        core = SPOKEN_OVERRIDES[core]
+    elif re.fullmatch(r"(?:19[5-9]\d|20\d\d)", core):
+        core = year_words(int(core))
+    return pre + core + poss + post
+
+
+def tts_normalize(text: str) -> str:
+    """Script text -> text for TTS (acronyms spelled, 'par' fixed, years in words)."""
+    return " ".join(pronounce_token(w) for w in text.split())
 
 
 def enforce_char_cap(text: str, cap: int = MAX_SCRIPT_CHARS) -> str:

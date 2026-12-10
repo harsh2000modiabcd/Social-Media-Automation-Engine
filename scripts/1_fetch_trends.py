@@ -26,23 +26,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import feedparser  # noqa: E402
 import requests  # noqa: E402
 
-from common import (TOPIC_HISTORY, clean_headline, day_dir, log, now_ist, read_json,  # noqa: E402
-                    similarity, today_ist, write_json)
+from common import (TOPIC_HISTORY, clean_headline, day_dir, is_india_story, log, now_ist,  # noqa: E402
+                    read_json, similarity, today_ist, write_json)
 
+# India-only: every query is pinned to Indian market context (and the feed to the India edition), and every
+# result must pass common.is_india_story — foreign stories (e.g. the Philippine SEC) are never selected.
 QUERIES = [
     "RBI", "SEBI", "stock market crash India", "Sensex Nifty fall", "bank fraud India",
     "corporate scam India", "UPI fraud", "loan EMI interest rate India", "income tax India new rule",
     "bank account rule change India", "IPO scam SEBI", "insurance claim rejected India",
-    "global market crash", "Federal Reserve rates markets", "banking crisis",
-    "crypto scam", "gold price record", "rupee dollar record low",
+    "Sensex global cues sell-off", "FII selling Dalal Street", "bank crisis India depositors",
+    "crypto scam India", "gold price India record", "rupee dollar record low", "gold loan RBI",
+    "mutual fund SEBI new rule",
 ]
+INDIA_CONTEXT = '(India OR Sensex OR Nifty OR RBI OR SEBI OR "mutual fund")'
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) FinanceDocStudio/1.0"}
 HISTORY_DAYS = 14
 SIMILARITY_SKIP = 0.45
 
 
 def _rss_url(q: str) -> str:
-    return f"https://news.google.com/rss/search?q={quote_plus(q + ' when:1d')}&hl=en-IN&gl=IN&ceid=IN:en"
+    query = f"{q} {INDIA_CONTEXT} when:1d"
+    return f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
 
 
 FINANCE_KW = re.compile(
@@ -104,13 +109,20 @@ def fetch_news() -> list[dict]:
         results = list(ex.map(_fetch_query, QUERIES))
     merged: list[dict] = []
     seen: set[str] = set()
+    foreign: list[str] = []
     for batch in results:
         for it in batch:
             key = re.sub(r"[^a-z0-9]", "", it["title"].lower())[:80]
             if key in seen or relevance(it["title"]) == 0:
                 continue
             seen.add(key)
+            if not is_india_story(it["title"], it["source"]):
+                foreign.append(f"{it['title']} ({it['source']})")
+                continue
             merged.append(it)
+    if foreign:
+        log(f"  India filter: dropped {len(foreign)} non-India / social-media headlines "
+            f"(e.g. {foreign[0][:90]})")
     # most finance-relevant first, then freshest
     merged.sort(key=lambda x: (min(relevance(x["title"]), 4), x["published"]), reverse=True)
     deduped: list[dict] = []

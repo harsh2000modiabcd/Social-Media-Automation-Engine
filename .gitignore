@@ -15,3 +15,8 @@ assets/sfx/*.wav
 
 # Local editor / agent settings (contain machine-specific paths)
 .claude/
+
+# YouTube OAuth client + token (never commit)
+youtube_client_secret.json
+youtube_token.json
+client_secret*.json

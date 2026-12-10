@@ -24,13 +24,15 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from common import (DATA, DATE_RE, ENV_FILE, IST, OUTPUT, SCRIPTS, day_dir, env, load_env, now_ist,  # noqa: E402
                     read_json, set_status, today_ist, write_json)
+import analytics as AN  # noqa: E402
 
 WEB = ROOT / "web"
 STATE_FILE = DATA / "state.json"
 LOCK = DATA / "pipeline.lock"
 TASK_NAME = "FinanceDocDaily9AM"
 SECRET_KEYS = ["GEMINI_API_KEY", "ELEVENLABS_API_KEY", "TELEGRAM_BOT_TOKEN"]
-PLAIN_KEYS = ["ELEVENLABS_VOICE_ID", "TELEGRAM_CHAT_ID"]
+PLAIN_KEYS = ["ELEVENLABS_VOICE_ID", "TELEGRAM_CHAT_ID", "CHANNEL_HANDLE", "YOUTUBE_PRIVACY"]
+YT_LOCK = threading.Lock()
 NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 load_env()
@@ -57,11 +59,19 @@ def _check_date(date: str) -> str:
     return date
 
 
-def _engine_mod():
-    spec = importlib.util.spec_from_file_location("engine_runner", SCRIPTS / "engine_runner.py")
+def _script_mod(filename: str, name: str):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / filename)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+def _engine_mod():
+    return _script_mod("engine_runner.py", "engine_runner")
+
+
+def _yt_mod():
+    return _script_mod("5_youtube_upload.py", "youtube_upload")
 
 
 def _external_running() -> bool:
@@ -222,6 +232,7 @@ def schedule_info() -> dict:
 async def lifespan(_app: FastAPI):
     scheduler.start()
     apply_schedule(bool(_state().get("schedule_enabled")))
+    AN.init()
     if LOCK.exists() and not _external_running():
         LOCK.unlink(missing_ok=True)
     yield
@@ -359,8 +370,15 @@ def api_day(date: str):
         "status": read_json(out / "status.json", {}),
         "voice": read_json(out / "voiceover_meta.json"),
         "qc": qc,
+        "hooks": {"A": (sc or {}).get("beats", {}).get("hook", ""), "B": (sc or {}).get("hook_b", ""),
+                  "A_words": (sc or {}).get("hook_words", ""), "B_words": (sc or {}).get("hook_words_b", "")},
+        "analytics": AN.by_date().get(date, []),
+        "youtube": read_json(out / "youtube.json", {}) or {},
         "files": {
             "video": _file_url(date, "final_short.mp4"),
+            "video_b": _file_url(date, "final_short_hookB.mp4"),
+            "lead_magnet": _file_url(date, "lead_magnet.pdf"),
+            "storyboard": _file_url(date, "storyboard.json"),
             "cover": _file_url(date, "cover.jpg"),
             "voiceover": _file_url(date, "voiceover.mp3"),
             "metadata": _file_url(date, "metadata.md"),
@@ -372,12 +390,14 @@ def api_day(date: str):
 @app.get("/api/history")
 def api_history():
     days = []
+    perf = AN.by_date()
     for d in sorted((p for p in OUTPUT.iterdir() if p.is_dir() and DATE_RE.match(p.name)), reverse=True):
         sc = read_json(d / "script.json", {}) or {}
         st = read_json(d / "status.json", {}) or {}
         days.append({"date": d.name, "topic": sc.get("topic") or sc.get("headline", ""),
                      "hook": sc.get("hook_words", ""), "has_video": (d / "final_short.mp4").exists(),
-                     "has_draft": bool(sc), "state": st.get("state", ""), "cover": _file_url(d.name, "cover.jpg")})
+                     "has_draft": bool(sc), "state": st.get("state", ""), "cover": _file_url(d.name, "cover.jpg"),
+                     "perf": perf.get(d.name, [])})
     return {"days": days, "today": today_ist()}
 
 
@@ -453,6 +473,10 @@ def api_settings_set(body: dict = Body(...)):
         v = str(v).strip()
         if "\n" in v or "\r" in v:
             raise HTTPException(400, f"{k} must be a single line")
+        if k == "YOUTUBE_PRIVACY" and v.lower() not in ("", "private", "unlisted"):
+            raise HTTPException(400, "YOUTUBE_PRIVACY must be private or unlisted (drafts are never public)")
+        if k == "YOUTUBE_PRIVACY":
+            v = v.lower()
         if v == "" and k in SECRET_KEYS:
             continue  # blank secret field = keep the existing value
         updates[k] = v
@@ -477,6 +501,59 @@ def api_telegram_test():
     if r.status_code != 200:
         raise HTTPException(400, f"Telegram error: {r.text[:200]}")
     return {"sent": True}
+
+
+# ====================================================================== analytics (self-learning loop)
+@app.get("/api/analytics")
+def api_analytics():
+    d = AN.load()
+    return {"entries": d["entries"], "summary": AN.summary(), "category_bonus": AN.category_bonus(),
+            "file": str(AN.ANALYTICS.relative_to(ROOT))}
+
+
+@app.post("/api/analytics")
+def api_analytics_log(body: dict = Body(...)):
+    date = _check_date(body.get("date") or "")
+    if not (OUTPUT / date / "script.json").exists():
+        raise HTTPException(404, "No video for this date")
+    try:
+        views = int(str(body.get("views", "")).replace(",", "").strip())
+        avg = float(str(body.get("avg_viewed", "")).replace("%", "").strip())
+        entry = AN.log_entry(date, views, avg, str(body.get("platform") or "youtube").lower(),
+                             str(body.get("variant") or "A"))
+    except ValueError as e:
+        raise HTTPException(400, f"Invalid numbers: {e}")
+    return {"logged": entry, "summary": AN.summary()}
+
+
+# ====================================================================== YouTube draft uploader
+@app.get("/api/youtube/status")
+def api_youtube_status():
+    load_env()
+    return _yt_mod().status()
+
+
+@app.post("/api/youtube/upload")
+def api_youtube_upload(body: dict = Body(...)):
+    """Upload a rendered variant as a PRIVATE/UNLISTED draft. Runs in the request thread; the very first call
+    opens Google sign-in in the browser and waits (max 5 min)."""
+    load_env()
+    date = _check_date(body.get("date") or today_ist())
+    ym = _yt_mod()
+    st = ym.status()
+    if not st["configured"]:
+        return JSONResponse({"needs_setup": True, **st}, status_code=412)
+    if not YT_LOCK.acquire(blocking=False):
+        raise HTTPException(409, "An upload is already in progress")
+    try:
+        rec = ym.upload(date, str(body.get("variant") or "A"), force=bool(body.get("force")))
+    except ym.NotConfigured as e:
+        return JSONResponse({"needs_setup": True, "detail": str(e), **st}, status_code=412)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    finally:
+        YT_LOCK.release()
+    return rec
 
 
 @app.exception_handler(Exception)

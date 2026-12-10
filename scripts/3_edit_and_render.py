@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import json
 import math
 import re
 import subprocess
@@ -33,8 +34,8 @@ from scipy.io import wavfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (BG, CAPTION_BOTTOM, FG, FPS, GOLD, GRID, MUTED, PANEL, PINK, SFX_DIR, H, W,  # noqa: E402
-                    day_dir, ffmpeg_bin, is_money_token, is_pink_token, log, media_duration, probe,
-                    read_json, run_cmd, today_ist, write_json)
+                    day_dir, env, ffmpeg_bin, is_money_token, is_pink_token, load_env, log, media_duration, probe,
+                    read_json, run_cmd, similarity, today_ist, write_json)
 
 S = 1.15                      # supersample factor = zoom headroom (crisp up to 1.15x)
 BW, BH = round(W * S), round(H * S)
@@ -280,8 +281,52 @@ def card_stat(card, beat, pe):
     return img.convert("RGB")
 
 
-@lru_cache(maxsize=32)
-def _chart_png(title: str, labels: tuple, values: tuple, unit: str, tone: str, wpx: int, hpx: int) -> Image.Image:
+# ---------------------------------------------------------------- motion data charts
+CHART_FPS = 24                 # chart sub-clip frame rate (redrawn 24x/s, composited into the 30fps cut)
+
+
+def chart_spec(card: dict) -> dict | None:
+    """Normalised chart for a card: a "chart" card, or any card carrying
+    "chart_data": {"type": "line"|"bar", "labels": [...], "values": [...], "unit": "₹ Cr"}."""
+    cd = card.get("chart_data") if isinstance(card.get("chart_data"), dict) else None
+    src = cd or (card if card.get("type") == "chart" else None)
+    if not src:
+        return None
+    try:
+        values = [float(v) for v in src.get("values", [])]
+        labels = [str(x) for x in src.get("labels", [])]
+    except (TypeError, ValueError):
+        return None
+    if len(values) < 2 or len(values) != len(labels):
+        return None
+    style = (cd.get("type") if cd else None) or card.get("chart") or card.get("style") or "bar"
+    style = "line" if str(style).lower() == "line" else "bar"
+    tone = (cd or {}).get("tone") or card.get("tone") or ("pink" if values[-1] < values[0] else "gold")
+    notes = src.get("notes") if isinstance(src.get("notes"), dict) else {}
+    notes = {int(k): str(v) for k, v in notes.items() if str(k).isdigit() and int(k) < len(values)}
+    return {"style": style, "labels": labels, "values": values, "unit": str(src.get("unit") or card.get("unit") or ""),
+            "tone": "pink" if tone == "pink" else "gold", "notes": notes,
+            "subtitle": str(card.get("subtitle") or (cd or {}).get("subtitle") or ""),
+            "title": str(card.get("title") or (cd or {}).get("title") or card.get("label") or "")}
+
+
+def fmt_chart_value(v: float, unit: str) -> str:
+    u = unit.strip()
+    pre = "₹" if u.startswith("₹") or u.lower().startswith("rs") else ("$" if u.startswith("$") else "")
+    rest = re.sub(r"(?i)^(₹|rs\.?|\$)\s*", "", u)
+    if pre and not rest and abs(v) >= 1e5:                 # plain ₹ amounts: Indian shorthand
+        num, rest = (f"{v / 1e7:.2f}", "Cr") if abs(v) >= 1e7 else (f"{v / 1e5:.2f}", "lakh")
+        num = num.rstrip("0").rstrip(".")
+    elif abs(v) >= 100:
+        num = f"{v:,.0f}"
+    else:
+        num = f"{v:,.2f}".rstrip("0").rstrip(".")
+    if rest == "%":
+        return f"{pre}{num}%"
+    return f"{pre}{num}" + (f" {rest}" if rest and len(rest) <= 6 else "")
+
+
+def _mpl():
     import matplotlib
 
     matplotlib.use("Agg")
@@ -290,41 +335,72 @@ def _chart_png(title: str, labels: tuple, values: tuple, unit: str, tone: str, w
 
     fm_path = font_path("bold")
     font_manager.fontManager.addfont(fm_path)
-    fam = font_manager.FontProperties(fname=fm_path).get_name()
-    plt.rcParams["font.family"] = fam
-    col = "#FF3B6B" if tone == "pink" else "#F5B041"
+    plt.rcParams["font.family"] = font_manager.FontProperties(fname=fm_path).get_name()
+    return plt
+
+
+def chart_image(spec: dict, wpx: int, hpx: int, progress: float = 1.0) -> Image.Image:
+    """One frame of the chart on a transparent canvas. progress 0 -> 1 grows the bars / draws the line."""
+    plt = _mpl()
+    col = "#FF3B6B" if spec["tone"] == "pink" else "#F5B041"
+    vals, labels, n = spec["values"], spec["labels"], len(spec["values"])
     dpi = 100
     fig = plt.figure(figsize=(wpx / dpi, hpx / dpi), dpi=dpi)
     fig.patch.set_alpha(0)
     ax = fig.add_axes([0.06, 0.16, 0.9, 0.74])
     ax.set_facecolor((0, 0, 0, 0))
-    vals = list(values)
-    colors = [col] * len(vals)
-    if tone != "pink" and len(vals) > 1:
-        colors[-1] = "#FF3B6B" if vals[-1] < vals[0] else col
-    bars = ax.bar(range(len(vals)), vals, color=colors, width=0.62, zorder=3)
-    ax.set_xticks(range(len(vals)))
-    ax.set_xticklabels([str(l)[:14] for l in labels], color="#F5F5F7", fontsize=hpx / 26)
-    ax.tick_params(axis="y", colors="#8A919E", labelsize=hpx / 34)
-    ax.tick_params(axis="x", length=0, pad=hpx / 60)
     for sp in ("top", "right", "left"):
         ax.spines[sp].set_visible(False)
     ax.spines["bottom"].set_color("#3A404A")
     ax.grid(axis="y", color="#1F242C", linewidth=1.2, zorder=0)
     ax.set_yticks([])
-    top = max(vals + [0]) or 1
-    ax.set_ylim(min(0, min(vals)) * 1.15, top * 1.22)
-    for b, v in zip(bars, vals):
-        txt = f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.1f}".rstrip("0").rstrip(".")
-        u = unit.strip()
-        if u in ("₹", "$", "Rs", "Rs."):
-            txt = ("₹" if u != "$" else "$") + txt
-        elif u == "%":
-            txt += "%"
-        elif u and len(u) <= 4:
-            txt += f" {u}"
-        ax.text(b.get_x() + b.get_width() / 2, b.get_height() + top * 0.03, txt,
-                ha="center", va="bottom", color="#F5F5F7", fontsize=hpx / 24, zorder=4)
+    ax.set_xticks(range(n))
+    # 4+ labels: two-word labels go on two lines so neighbours never run into each other
+    ticks = [str(l)[:14].replace(" ", "\n", 1) if n >= 4 and len(str(l)) > 7 else str(l)[:14] for l in labels]
+    ax.set_xticklabels(ticks, color="#F5F5F7", fontsize=hpx / (26 if n <= 3 else 30), linespacing=1.0)
+    ax.tick_params(axis="x", length=0, pad=hpx / 60)
+    lo, hi = min(vals + [0]), max(vals + [0])
+    span = (hi - lo) or abs(hi) or 1
+    label_fs = hpx / 24
+    p = min(1.0, max(0.0, progress))
+    if spec["style"] == "bar":
+        ax.set_ylim(lo - span * 0.15 if lo < 0 else 0, hi + span * 0.22)
+        stagger = 0.45 / n
+        for i, v in enumerate(vals):
+            pi = min(1.0, max(0.0, (p - i * stagger) / (1 - (n - 1) * stagger)))
+            pi = 1 - (1 - pi) ** 3                                # ease-out growth
+            ax.bar(i, v * pi, color=col, width=0.62, zorder=3)
+            if pi > 0.04:
+                y = v * pi
+                ax.text(i, y + (span * 0.03 if v >= 0 else -span * 0.03), fmt_chart_value(v * pi, spec["unit"]),
+                        ha="center", va="bottom" if v >= 0 else "top", color="#F5F5F7", fontsize=label_fs,
+                        alpha=min(1.0, pi * 1.6), zorder=4)
+    else:
+        ylo = lo - span * 0.18 if lo < 0 or min(vals) - span * 0.18 < 0 else max(0, min(vals) - span * 0.35)
+        ax.set_ylim(min(ylo, min(vals) - span * 0.15), max(vals) + span * 0.3)
+        ax.set_xlim(-0.35, n - 0.65)
+        pos = (1 - (1 - p) ** 2) * (n - 1)                     # where the pen is along the line
+        k = int(math.floor(pos))
+        xs = list(range(k + 1))
+        ys = vals[:k + 1]
+        if k < n - 1:
+            f = pos - k
+            xs.append(k + f)
+            ys.append(vals[k] + (vals[k + 1] - vals[k]) * f)
+        ax.plot(xs, ys, color=col, linewidth=hpx / 40, alpha=0.18, solid_capstyle="round", zorder=2)   # glow
+        ax.plot(xs, ys, color=col, linewidth=hpx / 110, solid_capstyle="round", zorder=3)
+        ax.fill_between(xs, ys, ax.get_ylim()[0], color=col, alpha=0.10, zorder=1)
+        ax.scatter([xs[-1]], [ys[-1]], s=(hpx / 22) ** 2, color=col, edgecolors="#0B0D10", linewidths=3, zorder=5)
+        for i in range(k + 1):
+            ax.text(i, vals[i] + span * 0.06, fmt_chart_value(vals[i], spec["unit"]), ha="center", va="bottom",
+                    color="#F5F5F7", fontsize=label_fs * 0.9, zorder=6)
+            note = spec.get("notes", {}).get(i)
+            if note:                                        # call-out under the point once the pen reaches it
+                ha = "right" if i == n - 1 and n > 2 else ("left" if i == 0 and n > 2 else "center")
+                ax.annotate(note, (i, vals[i]), xytext=(0, -hpx / 9), textcoords="offset points", ha=ha,
+                            va="top", color="#0B0D10", fontsize=label_fs * 0.72, fontweight="bold", zorder=7,
+                            bbox={"boxstyle": "round,pad=0.35", "fc": col, "ec": "none"},
+                            arrowprops={"arrowstyle": "-", "color": col, "lw": 2})
     buf = io.BytesIO()
     fig.savefig(buf, format="png", transparent=True, dpi=dpi)
     plt.close(fig)
@@ -332,22 +408,51 @@ def _chart_png(title: str, labels: tuple, values: tuple, unit: str, tone: str, w
     return Image.open(buf).convert("RGBA")
 
 
-def card_chart(card, beat, pe):
+def chart_base(card: dict, beat: str, pe: set[str]) -> tuple[Image.Image, tuple[int, int, int, int], dict]:
+    """Static part of a chart card (panel, title, unit) + the box the animated plot is drawn into."""
+    spec = chart_spec(card)
     img, dr = _new_base()
     _beat_tag(dr, beat)
     box = [s(CX - 460), s(360), s(CX + 460), s(1300)]
     dr.rounded_rectangle(box, radius=s(28), fill=PANEL + (235,), outline=(38, 43, 51), width=s(3))
-    y = draw_rich(dr, card.get("title", ""), s(CX), s(400), s(820), "black", s(62), s(40), 2, pe, upper=True)
-    unit = str(card.get("unit", ""))
-    if unit:
-        f = font("mono", s(28))
-        text_center(dr, f"UNIT: {unit}".upper(), s(CX), y + s(14), f, MUTED)
+    y = draw_rich(dr, spec["title"], s(CX), s(400), s(820), "black", s(62), s(40), 2, pe, upper=True)
+    if spec.get("subtitle"):
+        text_center(dr, spec["subtitle"].upper(), s(CX), y + s(10), font("bold", s(36)),
+                    PINK if spec["tone"] == "pink" else GOLD)
+        y += s(58)
+    elif spec["unit"]:
+        text_center(dr, f"UNIT: {spec['unit']}".upper(), s(CX), y + s(14), font("mono", s(28)), MUTED)
         y += s(56)
-    ch = _chart_png(str(card.get("title", "")), tuple(card["labels"]), tuple(card["values"]), unit,
-                    card.get("tone", "gold"), s(880), box[3] - int(y) - s(40))
-    img.alpha_composite(ch, (s(CX) - ch.width // 2, int(y) + s(20)))
+    w, h = s(880), box[3] - int(y) - s(40)
+    return img, (s(CX) - w // 2, int(y) + s(20), w, h), spec
+
+
+def card_chart(card, beat, pe, progress: float = 1.0):
+    img, (x, y, w, h), spec = chart_base(card, beat, pe)
+    img.alpha_composite(chart_image(spec, w, h, progress), (x, y))
     return img.convert("RGB")
 
+
+class ChartAnimator:
+    """Draws a chart progressively across its slot: new plot frame 24x/s, full chart for the last ~20%."""
+
+    def __init__(self, slot: dict, pe: set[str]):
+        self.base, self.box, self.spec = chart_base(slot["card"], slot["beat"], pe)
+        dur = max(0.5, slot["end"] - slot["start"])
+        self.draw_s = max(1.2, 0.8 * dur)
+        self.start = slot["start"]
+        self.last_j, self.img, self.done = -1, None, False
+
+    def frame(self, t: float) -> Image.Image:
+        j = int((t - self.start) * CHART_FPS)
+        if self.done or j == self.last_j:
+            return self.img
+        p = min(1.0, j / (self.draw_s * CHART_FPS))
+        x, y, w, h = self.box
+        img = self.base.copy()
+        img.alpha_composite(chart_image(self.spec, w, h, p), (x, y))
+        self.img, self.last_j, self.done = img.convert("RGB"), j, p >= 1.0
+        return self.img
 
 def card_headline(card, beat, pe):
     img, _ = _new_base()
@@ -441,13 +546,70 @@ def card_quote(card, beat, pe):
     return img.convert("RGB")
 
 
+def _rows(dr, items, y, pe, marker):
+    """Numbered / ticked rows inside a panel. marker(i, cy) draws the left badge."""
+    for i, item in enumerate(items[:3], 1):
+        f, lines, widths = fit_text(str(item), "bold", s(56), s(38), s(720), 2)
+        block = len(lines) * f.size * 1.18
+        cy = y + max(s(58), block / 2 + s(14))
+        marker(i, cy)
+        ty = cy - block / 2
+        for line in lines:
+            x = s(250)
+            for w in line:
+                dr.text((x, ty), w, font=f, fill=word_color(w, pe))
+                x += f.getlength(w) + f.getlength(" ")
+            ty += f.size * 1.18
+        y = cy + max(s(58), block / 2 + s(14)) + s(26)
+        if i < min(3, len(items)):
+            dr.line([(s(120), y - s(13)), (s(CX + 440), y - s(13))], fill=(38, 43, 51), width=s(2))
+    return y
+
+
+def card_breakdown(card, beat, pe):
+    """3-point breakdown: how the story works, step by step."""
+    img, dr = _new_base()
+    _beat_tag(dr, beat)
+    y = draw_rich(dr, card.get("title", "KAISE HOTA HAI"), s(CX), s(380), s(880), "black", s(74), s(48), 2, pe,
+                  upper=True)
+    top = y + s(30)
+    pts = card.get("points") or card.get("items") or []
+    dr.rounded_rectangle([s(CX - 450), top, s(CX + 450), top + s(10)], radius=s(5), fill=GOLD)
+
+    def badge(i, cy):
+        dr.rounded_rectangle([s(110), cy - s(44), s(198), cy + s(44)], radius=s(16), fill=PANEL, outline=GOLD,
+                             width=s(4))
+        text_center(dr, f"0{i}", s(154), cy - s(32), font("black", s(50)), GOLD)
+
+    _rows(dr, pts, top + s(50), pe, badge)
+    return img.convert("RGB")
+
+
+def card_action(card, beat, pe):
+    """Actionable payoff: what the viewer should do today."""
+    img, dr = _new_base()
+    _beat_tag(dr, beat)
+    y = pill_tag(dr, "AAPKA ACTION", s(CX), s(370), GOLD, filled=True, px=34) + s(36)
+    y = draw_rich(dr, card.get("title", "AAJ HI KAREIN"), s(CX), y, s(880), "black", s(80), s(50), 2, pe, upper=True)
+    steps = card.get("steps") or card.get("items") or []
+
+    def tick(i, cy):
+        dr.rounded_rectangle([s(112), cy - s(40), s(192), cy + s(40)], radius=s(14), fill=(24, 60, 42),
+                             outline=(110, 231, 168), width=s(4))
+        dr.line([(s(130), cy), (s(147), cy + s(18)), (s(176), cy - s(20))], fill=(110, 231, 168), width=s(8),
+                joint="curve")
+
+    _rows(dr, steps, y + s(40), pe, tick)
+    return img.convert("RGB")
+
+
 RENDERERS = {"hook": card_hook, "question": card_question, "stat": card_stat, "chart": card_chart,
              "headline": card_headline, "contrast": card_contrast, "checklist": card_checklist,
-             "quote": card_quote}
+             "quote": card_quote, "breakdown": card_breakdown, "action": card_action}
 
 
 def render_card(card: dict, beat: str, pe: set[str]) -> Image.Image:
-    fn = RENDERERS.get(card.get("type"), card_quote)
+    fn = card_chart if chart_spec(card) else RENDERERS.get(card.get("type"), card_quote)
     try:
         return fn(card, beat, pe)
     except Exception as e:  # a bad card must never kill the render
@@ -478,39 +640,188 @@ def build_slots(sc: dict, timings: list[dict], total: float, trends: dict) -> li
     pools = {"open_loop": list(cards.get("open_loop") or []), "payoff": list(cards.get("payoff") or [])}
     for i in range(3):
         pools[f"ev{i + 1}"] = list(ev[i] if i < len(ev) else [])
-    beat_text = {"open_loop": sc["beats"]["open_loop"], "payoff": sc["beats"]["payoff"]}
-    for i in range(3):
-        beat_text[f"ev{i + 1}"] = sc["beats"]["evidence"][i]
-    used_heads = {c.get("text") for p in pools.values() for c in p if c.get("type") == "headline"}
-    spare_heads = [h for h in (trends or {}).get("headlines", []) if h["title"] not in used_heads][:12]
-    slots = []
-    for beat, st, en in bounds:
-        if beat == "hook":
-            slots.append({"beat": beat, "start": st, "end": en, "kind": "hook",
-                          "card": {"type": "hook", "hook_words": sc.get("hook_words", ""),
-                                   "line": sc["beats"]["hook"]}})
+    # Only the chosen story's own cards are ever shown: no narration-as-quote fillers, no other headlines.
+    cutouts = [c.get("text", "") for p in pools.values() for c in p if c.get("type") == "headline"]
+    narration = {x.strip().lower() for x in _sentences(sc.get("script", ""))}
+
+    def usable(c: dict) -> bool:
+        if c.get("type") != "quote":
+            return True
+        t = str(c.get("text", ""))
+        return t.strip().lower() not in narration and not any(similarity(t, h) >= 0.4 for h in cutouts)
+
+    pools = {k: [c for c in v if usable(c)] for k, v in pools.items()}
+    # script.json repeats a card as separate copies: unify them so "same card" means same content
+    canon: dict[str, dict] = {}
+    pools = {k: [canon.setdefault(ckey(c), c) for c in v] for k, v in pools.items()}
+    deck = []
+    for k in ("open_loop", "ev1", "ev2", "ev3", "payoff"):
+        for c in pools[k]:
+            if all(c is not d for d in deck):
+                deck.append(c)
+    headline = next((c for c in deck if c.get("type") == "headline"),
+                    {"type": "headline", "text": sc.get("headline", ""), "source": sc.get("source", "")})
+    hook_card = {"type": "hook", "hook_words": sc.get("hook_words", ""), "line": sc["beats"]["hook"]}
+    return sync_slots(timings, total, bounds, pools, deck, headline, hook_card)
+
+
+# ---------------------------------------------------------------- beat-to-visual sync
+STOP = set("""a aap aapka aapki aapke aapko aur ab bhi ek gaya hai hain ho hota hoti hote hi jaata jaati jab jo ka kab
+ke ki kar karta karte ko kuch kya kyun le mein na nahi par se sab sirf tak the to toh tha thi wahi woh ya yeh yahi
+the of and or is in on to for with you your this that it be are was hee parr""".split())
+LEAD = 0.12          # card appears a beat before the word lands
+MIN_HOLD = 1.2       # no card flashes for less than this
+CUTOUT_HOLD = 3.0    # the newspaper cutout stays up for the setup
+
+
+def ckey(card: dict) -> str:
+    return json.dumps(card, sort_keys=True, ensure_ascii=False)
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9]+", str(text).lower().replace("₹", " ")) if w not in STOP]
+
+
+def card_terms(card: dict) -> set[str]:
+    parts = [card.get(k, "") for k in ("text", "value", "label", "title", "subtitle", "left_label", "left_value",
+                                       "right_label", "right_value", "unit")]
+    for k in ("points", "steps", "items", "labels"):
+        parts += [str(x) for x in (card.get(k) or [])]
+    cd = card.get("chart_data") if isinstance(card.get("chart_data"), dict) else {}
+    parts += [str(x) for x in (cd.get("labels") or [])] + [str(cd.get("unit", ""))]
+    return set(_words(" ".join(map(str, parts))))
+
+
+def _hit(word: str, terms: set[str]) -> float:
+    if word in terms:
+        return 1.5 if word.isdigit() else 1.0            # numbers are the strongest signal
+    if len(word) >= 5 and any(len(t) >= 5 and t[:5] == word[:5] for t in terms):
+        return 0.8                                      # jewellery/jewelry, kharcha/kharche
+    return 0.0
+
+
+def speech_segments(timings: list[dict]) -> list[dict]:
+    """Clauses of the narration with their start times (split at . ! ? : and at commas after 5+ words)."""
+    segs, cur = [], []
+    for i, w in enumerate(timings):
+        cur.append(w)
+        nxt = timings[i + 1] if i + 1 < len(timings) else None
+        end = w["w"][-1:] in ".!?" or (w["w"][-1:] in ":,;" and len(cur) >= 5)   # "Twist yeh hai:" stays joined
+        if end or nxt is None or nxt["beat"] != w["beat"]:
+            segs.append({"beat": w["beat"], "start": cur[0]["start"], "end": cur[-1]["end"],
+                         "text": " ".join(x["w"] for x in cur), "words": [x for x in _words(" ".join(x["w"] for x in cur))]})
+            cur = []
+    return segs
+
+
+def sync_slots(timings, total, bounds, pools, deck, headline, hook_card) -> list[dict]:
+    """Each card goes on screen when the narrator starts talking about it.
+
+    * hook beat -> hook card; first clause after the hook -> the newspaper cutout, shown ONCE (>= 3s)
+    * every later clause is scored against every card's words (numbers count most); the best card with a
+      real match (score >= 2) takes the screen from that clause's first word
+    * no match -> the current card stays; after 3.5s with no match, the next unused card of this beat
+    * new beat -> new slot (its tag changes), the action card is reserved for the payoff and closes the video
+    * UNIQUE: a card layout is never shown twice in one video, and a card is LOCKED to its own beat (a card
+      the script planned for 0:43 can't appear at 0:28). Leftovers from an earlier beat may still be used.
+    """
+    candidates = [c for c in deck if c.get("type") != "headline"]
+    terms = {id(c): card_terms(c) for c in candidates}
+    beat_of: dict[int, str] = {}
+    for b in BEATS:                                   # first beat that lists a card owns it
+        for c in pools.get(b, []):
+            beat_of.setdefault(id(c), b)
+    beat_idx = {b: i for i, b in enumerate(BEATS)}
+    uses: dict[int, int] = {}
+
+    def allowed(c: dict, beat: str, cur_card) -> bool:
+        if c is cur_card or uses.get(id(c)):
+            return False                              # already on screen once
+        if c.get("type") == "action" and beat != "payoff":
+            return False
+        if c.get("type") == "question" and beat != "open_loop":
+            return False                              # the burning question belongs to the open loop
+        own = beat_of.get(id(c), beat)
+        return beat_idx.get(own, 0) <= beat_idx.get(beat, 0)   # own beat, or an unshown earlier leftover
+    hook_end = next((en for b, st, en in bounds if b == "hook"), 0.0)
+    slots = [{"beat": "hook", "start": 0.0, "end": hook_end, "kind": "hook", "card": hook_card,
+              "said": ""}] if hook_end > 0 else []
+    cutout_shown = False
+    for seg in (s for s in speech_segments(timings) if s["beat"] != "hook"):
+        start = max(hook_end, seg["start"] - LEAD)
+        cur = slots[-1] if slots else None
+        new_beat = cur is None or cur["beat"] != seg["beat"]
+        if not cutout_shown and headline.get("text"):
+            card, cutout_shown = headline, True
+        elif cur and cur["card"] is headline and start - cur["start"] < CUTOUT_HOLD and not new_beat:
+            card = headline
+        elif cur and cur["card"].get("type") == "action":
+            card = cur["card"]                                 # the action card closes the video: it stays
+        else:
+            cur_card = cur["card"] if cur else None
+            best, best_score = None, 0.0
+            for c in candidates:
+                if not allowed(c, seg["beat"], cur_card):
+                    continue
+                score = sum(_hit(w, terms[id(c)]) for w in set(seg["words"]))
+                if score <= 0:
+                    continue
+                score += 0.5 * (beat_of.get(id(c)) == seg["beat"])
+                if score > best_score:
+                    best, best_score = c, score
+            # mid-beat a card must clearly match to take over; at a new beat any real match wins
+            card = best if best_score >= (0.8 if new_beat else 2.0) else None
+            if card is None:
+                on_for = start - cur["start"] if cur else 99
+                if new_beat or on_for >= 3.5:
+                    fresh = [c for c in pools.get(seg["beat"], []) if c.get("type") != "headline"
+                             and allowed(c, seg["beat"], cur_card)]
+                    fresh.sort(key=lambda c: c.get("type") != "question")   # the open loop's question first
+                    if not fresh:                              # unshown leftovers from earlier beats
+                        fresh = [c for c in candidates if allowed(c, seg["beat"], cur_card)
+                                 and beat_of.get(id(c)) != seg["beat"]]
+                    card = fresh[0] if fresh else (cur_card if cur_card is not None and cur_card is not headline
+                                                   else (candidates[0] if candidates else headline))
+                else:
+                    card = cur["card"]
+        if cur and card is cur["card"]:
+            cur["said"] += " " + seg["text"]                  # same card keeps the screen (never re-shown)
             continue
-        dur = en - st
-        n = max(1, round(dur / SLOT))
-        pool = pools.get(beat, [])
-        extras = [{"type": "quote", "text": t, "source": ""} for t in _sentences(beat_text.get(beat, ""))]
-        while len(pool) < n and (extras or spare_heads):
-            if extras:
-                pool.append(extras.pop(0))
-            if len(pool) < n and spare_heads:
-                h = spare_heads.pop(0)
-                pool.append({"type": "headline", "text": h["title"], "source": h["source"]})
-        if not pool:
-            pool = [{"type": "question", "text": beat_text.get(beat, "")[:80]}]
-        for k in range(n):
-            card = pool[k % len(pool)]
-            if slots and slots[-1]["card"] is card and len(pool) > 1:
-                card = pool[(k + 1) % len(pool)]
-            slots.append({"beat": beat, "start": st + dur * k / n, "end": st + dur * (k + 1) / n,
-                          "kind": "kb", "card": card})
+        if cur and not new_beat and start - cur["start"] < MIN_HOLD and cur["card"] is not headline \
+                and len(slots) > 1 and slots[-2]["beat"] == cur["beat"] and slots[-2]["card"] is not card:
+            uses[id(cur["card"])] = max(0, uses.get(id(cur["card"]), 1) - 1)   # it never really showed
+            cur["card"] = card                                # too short to read: replace, don't flash
+            cur["said"] += " " + seg["text"]
+            uses[id(card)] = uses.get(id(card), 0) + 1
+            continue
+        if cur:
+            cur["end"] = start
+        slots.append({"beat": seg["beat"], "start": start, "end": total, "kind": "kb", "card": card,
+                      "said": seg["text"]})
+        uses[id(card)] = uses.get(id(card), 0) + 1
+    if not slots:
+        slots = [{"beat": "hook", "start": 0.0, "end": total, "kind": "hook", "card": hook_card, "said": ""}]
+    merged = [slots[0]]
+    for sl in slots[1:]:
+        if sl["card"] is merged[-1]["card"] and sl["beat"] == merged[-1]["beat"]:
+            merged[-1]["end"] = sl["end"]
+            merged[-1]["said"] += " " + sl["said"]
+        else:
+            merged.append(sl)
+    slots = merged
+    # The video closes on the actionable payoff card.
+    actions = [c for c in candidates if c.get("type") == "action"]
+    last = slots[-1]
+    if actions and last["kind"] == "kb" and last["card"].get("type") != "action" and not uses.get(id(actions[0])):
+        if total - last["start"] > 2 * MIN_HOLD + 1.0:
+            cut = max(last["start"] + MIN_HOLD, total - 3.0)
+            last["end"] = cut
+            slots.append({"beat": last["beat"], "start": cut, "end": total, "kind": "kb", "card": actions[0],
+                          "said": ""})
+        else:
+            last["card"] = actions[0]
     slots[-1]["end"] = total
     return slots
-
 
 def ease_out(x: float) -> float:
     return 1 - (1 - min(1.0, max(0.0, x))) ** 3
@@ -591,16 +902,40 @@ def caption_image(words: tuple, active: int, pe_key: tuple) -> Image.Image:
 
 
 # ====================================================================== header overlay
+PROGRESS_H = 6                  # retention progress bar height (px) at y = 0
+WATERMARK_ALPHA = 0.35
+DEFAULT_HANDLE = "@themoneyfiles.in"
+
+
 @lru_cache(maxsize=64)
-def header_overlay(idx: int, total: int, date_label: str) -> Image.Image:
-    img = Image.new("RGBA", (W, 130), (0, 0, 0, 0))
+def header_overlay(idx: int, total: int, date_label: str, handle: str = "") -> Image.Image:
+    img = Image.new("RGBA", (W, 150), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     f = font("mono", 26)
     d.ellipse([60, 66, 76, 82], fill=PINK)
     d.text((88, 60), f"CASE FILE · {date_label}", font=f, fill=(150, 156, 168))
     label = f"EXHIBIT {idx:02d}/{total:02d}"
     d.text((W - 60 - f.getlength(label), 60), label, font=f, fill=GOLD)
+    if handle:                      # channel watermark: 35% opacity, upper-right safe margin
+        fw = font("bold", 30)
+        d.text((W - 60 - fw.getlength(handle), 100), handle, font=fw,
+               fill=FG + (int(255 * WATERMARK_ALPHA),))
     return img
+
+
+def draw_progress(frame: Image.Image, frac: float) -> None:
+    """6px gold retention bar along y = 0, filled 0 -> 100% over the video, sub-pixel smooth."""
+    dr = ImageDraw.Draw(frame)
+    track = (30, 34, 41)
+    dr.rectangle([0, 0, W - 1, PROGRESS_H - 1], fill=track)
+    full = max(0.0, min(1.0, frac)) * W
+    whole = int(full)
+    if whole > 0:
+        dr.rectangle([0, 0, whole - 1, PROGRESS_H - 1], fill=GOLD)
+    part = full - whole
+    if whole < W and part > 0:      # anti-aliased leading edge
+        mix = tuple(int(track[i] + (GOLD[i] - track[i]) * part) for i in range(3))
+        dr.line([(whole, 0), (whole, PROGRESS_H - 1)], fill=mix)
 
 
 # ====================================================================== audio mix
@@ -612,14 +947,48 @@ def _read_wav(path: Path) -> np.ndarray:
     return data[:, :2]
 
 
-def mix_audio(out_dir: Path, slots: list[dict], total: float) -> Path:
-    voice_wav = out_dir / "voice_tmp.wav"
-    r = run_cmd([ffmpeg_bin(), "-y", "-i", str(out_dir / "voiceover.mp3"), "-ac", "2", "-ar", str(SR),
-                 "-c:a", "pcm_s16le", str(voice_wav)])
+def decode_audio(path: Path) -> np.ndarray:
+    """Any audio file -> float32 stereo @ SR."""
+    tmp = path.with_name(path.stem + "_dec_tmp.wav")
+    r = run_cmd([ffmpeg_bin(), "-y", "-i", str(path), "-ac", "2", "-ar", str(SR), "-c:a", "pcm_s16le", str(tmp)])
     if r.returncode != 0:
-        raise RuntimeError("voice decode failed: " + r.stderr[-300:])
-    voice = _read_wav(voice_wav)
-    voice_wav.unlink(missing_ok=True)
+        raise RuntimeError(f"decode of {path.name} failed: " + r.stderr[-300:])
+    data = _read_wav(tmp)
+    tmp.unlink(missing_ok=True)
+    return data
+
+
+DUCK_DB = -7.0                  # tension bed -24 dB -> -31 dB while the narrator is speaking
+
+
+def duck_envelope(timings: list[dict], n: int) -> np.ndarray:
+    """Sidechain-style gain curve for the ambient bed: 1.0 in pauses, -7 dB under speech
+    (60 ms attack, 300 ms release; gaps under 0.3 s count as speech)."""
+    hop = 0.01
+    m = int(n / SR / hop) + 2
+    active = np.zeros(m, dtype=bool)
+    spans = sorted((w["start"] - 0.04, w["end"] + 0.04) for w in timings)
+    merged: list[list[float]] = []
+    for a, b in spans:
+        if merged and a - merged[-1][1] < 0.3:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    for a, b in merged:
+        active[max(0, int(a / hop)):max(0, int(b / hop)) + 1] = True
+    target = np.where(active, 10 ** (DUCK_DB / 20), 1.0)
+    g = np.empty(m)
+    cur = 1.0
+    att, rel = 1 - math.exp(-hop / 0.06), 1 - math.exp(-hop / 0.30)
+    for i, tg in enumerate(target):
+        cur += (tg - cur) * (att if tg < cur else rel)
+        g[i] = cur
+    return np.interp(np.arange(n) / SR, np.arange(m) * hop, g).astype(np.float32)
+
+
+def mix_audio(out_dir: Path, slots: list[dict], total: float, timings: list[dict] | None = None,
+              voice_path: Path | None = None, out_name: str = "final_mix.wav") -> Path:
+    voice = decode_audio(voice_path or (out_dir / "voiceover.mp3"))
     n = int(round(total * SR))
     mix = np.zeros((n, 2), dtype=np.float32)
     rms = float(np.sqrt(np.mean(voice ** 2))) + 1e-9
@@ -632,6 +1001,8 @@ def mix_audio(out_dir: Path, slots: list[dict], total: float) -> Path:
     bed = bed[:n].copy()
     fade = int(1.2 * SR)
     bed[-fade:] *= np.linspace(1, 0, fade)[:, None]
+    if timings:
+        bed *= duck_envelope(timings, n)[:, None]
     mix += bed
 
     def add(sfx: np.ndarray, at: float, gain_db: float):
@@ -642,23 +1013,34 @@ def mix_audio(out_dir: Path, slots: list[dict], total: float) -> Path:
         mix[i:i + len(seg)] += seg
 
     whoosh, drop = _read_wav(SFX_DIR / "whoosh.wav"), _read_wav(SFX_DIR / "bass_drop.wav")
-    add(drop, 0.0, -5)
+    thump = _read_wav(SFX_DIR / "thump.wav") if (SFX_DIR / "thump.wav").exists() else drop
+    tick = _read_wav(SFX_DIR / "tick.wav") if (SFX_DIR / "tick.wav").exists() else None
+    add(thump, 0.0, -7)                                          # subtle bass thump on 0.0s
+    first_payoff = next((x for x in slots if x["beat"] == "payoff"), None)
     for sl in slots[1:]:
-        if sl["beat"] == "payoff" and (sl is next(x for x in slots if x["beat"] == "payoff")):
+        if sl is first_payoff:
             add(drop, sl["start"] - 0.05, -6)
-        add(whoosh, sl["start"] - 0.28, -13)
+        add(whoosh, sl["start"] - 0.28, -17)
+        if tick is not None:
+            add(tick, sl["start"] - 0.01, -12)                     # typewriter/shutter tick on every EXHIBIT cut
     a = np.abs(mix)
     knee = 0.85
     mix = np.where(a > knee, np.sign(mix) * (knee + (1 - knee) * np.tanh((a - knee) / (1 - knee))), mix)
-    out = out_dir / "final_mix.wav"
+    out = out_dir / out_name
     wavfile.write(str(out), SR, (np.clip(mix, -1, 1) * 32767).astype(np.int16))
     return out
 
 
 # ====================================================================== render
+def channel_handle() -> str:
+    h = (env("CHANNEL_HANDLE") or DEFAULT_HANDLE).strip()
+    return h if h.startswith("@") or not h else "@" + h
+
+
 def render_video(out_dir: Path, sc: dict, slots: list[dict], chunks: list[dict], total: float,
-                 audio: Path, progress=None, jitter: bool = False) -> dict:
+                 audio: Path, progress=None, jitter: bool = False, out_name: str = "final_short.mp4") -> dict:
     nframes = int(math.ceil(total * FPS))
+    handle = channel_handle()
     pe = set(sc.get("pink_words") or [])
     pe_key = tuple(sorted(pe))
     date_label = sc.get("date", "")
@@ -668,8 +1050,8 @@ def render_video(out_dir: Path, sc: dict, slots: list[dict], chunks: list[dict],
         date_label = _d.datetime.strptime(sc["date"], "%Y-%m-%d").strftime("%d %b %Y").upper()
     except Exception:
         pass
-    out = out_dir / "final_short.mp4"
-    tmp = out_dir / "final_short.tmp.mp4"
+    out = out_dir / out_name
+    tmp = out_dir / (Path(out_name).stem + ".tmp.mp4")
     errlog = open(out_dir / "ffmpeg_render.log", "w", encoding="utf-8")
     cmd = [ffmpeg_bin(), "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
            "-i", "-", "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0",
@@ -680,7 +1062,7 @@ def render_video(out_dir: Path, sc: dict, slots: list[dict], chunks: list[dict],
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=errlog, stdout=subprocess.DEVNULL,
                             creationflags=flags)
     si, ci = 0, 0
-    cur_img, cur_idx = None, -1
+    cur_img, cur_idx, anim = None, -1, None
     prev_hash, dupes = None, 0
     pop_frames = 4
     try:
@@ -690,8 +1072,11 @@ def render_video(out_dir: Path, sc: dict, slots: list[dict], chunks: list[dict],
                 si += 1
             slot = slots[si]
             if cur_idx != si:
-                cur_img = render_card(slot["card"], slot["beat"], pe)
+                anim = ChartAnimator(slot, pe) if slot["kind"] == "kb" and chart_spec(slot["card"]) else None
+                cur_img = None if anim else render_card(slot["card"], slot["beat"], pe)
                 cur_idx = si
+            if anim:                                     # motion data chart: bars grow / line draws across the beat
+                cur_img = anim.frame(t)
             z = zoom_at(slot, t)
             cw, ch = BW / z, BH / z
             p = ease_in_out((t - slot["start"]) / max(0.001, slot["end"] - slot["start"]))
@@ -706,9 +1091,8 @@ def render_video(out_dir: Path, sc: dict, slots: list[dict], chunks: list[dict],
             frame = cur_img.resize((W, H), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch))
             if slot["kind"] == "kb" and 0 <= k < 2:
                 frame = Image.blend(frame, Image.new("RGB", (W, H), FG), 0.16 if k == 0 else 0.07)
-            frame.paste(hd := header_overlay(si + 1, len(slots), date_label), (0, 0), hd)
-            dr = ImageDraw.Draw(frame)
-            dr.rectangle([0, 0, int(W * (fi + 1) / nframes), 7], fill=GOLD)
+            frame.paste(hd := header_overlay(si + 1, len(slots), date_label, handle), (0, 0), hd)
+            draw_progress(frame, (fi + 1) / nframes)
             # captions
             while ci + 1 < len(chunks) and t >= chunks[ci + 1]["start"]:
                 ci += 1
@@ -851,7 +1235,83 @@ def fix_sync(out_dir: Path, audio: Path, total: float) -> None:
         tmp.replace(final)
 
 
+def storyboard_entry(i: int, sl: dict) -> dict:
+    c = sl["card"]
+    title = (c.get("hook_words") or c.get("title") or c.get("value") or c.get("text")
+             or f"{c.get('left_value', '')} vs {c.get('right_value', '')}")
+    return {"exhibit": i, "beat": sl["beat"], "start": round(sl["start"], 2), "end": round(sl["end"], 2),
+            "card": c.get("type"), "title": str(title)[:80], "narration": sl.get("said", "").strip()}
+
+
+def storyboard_doc(sc: dict, slots: list[dict], hook_b_slot: dict | None = None) -> dict:
+    """storyboard.json: both A/B opening hooks + every EXHIBIT with its exact time and narration."""
+    exhibits = []
+    for i, x in enumerate(slots, 1):
+        e = storyboard_entry(i, x)
+        spec = chart_spec(x["card"]) if x["kind"] == "kb" else None
+        if spec:
+            e["chart_data"] = {"type": spec["style"], "labels": spec["labels"], "values": spec["values"],
+                               "unit": spec["unit"], "animated_fps": CHART_FPS}
+        exhibits.append(e)
+    a_end = slots[0]["end"] if slots and slots[0]["kind"] == "hook" else 0.0
+    hooks = {"A": {"style": "shock_number", "text": (sc.get("beats") or {}).get("hook", ""),
+                   "hook_words": sc.get("hook_words", ""), "start": 0.0, "end": round(a_end, 2),
+                   "video": "final_short.mp4"},
+             "B": {"style": "fear_loophole_question", "text": sc.get("hook_b", ""),
+                   "hook_words": sc.get("hook_words_b", ""), "start": 0.0,
+                   "end": round(hook_b_slot["end"], 2) if hook_b_slot else None,
+                   "video": "final_short_hookB.mp4" if hook_b_slot else None}}
+    return {"date": sc.get("date"), "hooks": hooks, "exhibits": exhibits}
+
+
+def build_hook_b_timeline(out: Path, sc: dict, timings: list[dict]) -> tuple[Path, list[dict], float] | None:
+    """Hook B voice + main narration from the open loop on. Returns (voice wav, timings, duration)."""
+    hb = read_json(out / "hookB_meta.json", {}) or {}
+    hb_mp3 = out / "voice_hookB.mp3"
+    rest = [w for w in timings if w["beat"] != "hook"]
+    if not sc.get("hook_b") or not hb.get("timings") or not hb_mp3.exists() or not rest:
+        return None
+    main = decode_audio(out / "voiceover.mp3")
+    hook = decode_audio(hb_mp3)
+    speech_end = float(hb.get("speech_end") or hb.get("duration") or len(hook) / SR)
+    pre = 0.12                                            # silence kept before the first open-loop word
+    cut = max(0.0, rest[0]["start"] - pre)
+    gap = 0.28                                            # breath between Hook B and the open loop
+    head = hook[: int(speech_end * SR)]
+    voice = np.concatenate([head, np.zeros((int(gap * SR), 2), np.float32), main[int(cut * SR):]])
+    shift = speech_end + gap - cut
+    tb = [{**w, "end": round(min(w["end"], speech_end), 3)} for w in hb["timings"] if w["start"] < speech_end]
+    tb += [{**w, "start": round(w["start"] + shift, 3), "end": round(w["end"] + shift, 3)} for w in rest]
+    wav = out / "voice_hookB_full.wav"
+    wavfile.write(str(wav), SR, (np.clip(voice, -1, 1) * 32767).astype(np.int16))
+    return wav, tb, len(voice) / SR
+
+
+def render_hook_b(out: Path, sc: dict, timings: list[dict], trends: dict, progress=None) -> dict | None:
+    built = build_hook_b_timeline(out, sc, timings)
+    if not built:
+        return None
+    wav, tb, vdur = built
+    total = round(min(59.0, vdur + 0.8), 3)
+    sc_b = {**sc, "beats": {**sc["beats"], "hook": sc["hook_b"]},
+            "hook_words": sc.get("hook_words_b") or sc.get("hook_words", "")}
+    slots = build_slots(sc_b, tb, total, trends)
+    chunks = build_chunks(tb)
+    audio = mix_audio(out, slots, total, tb, voice_path=wav, out_name="final_mix_hookB.wav")
+    info = render_video(out, sc_b, slots, chunks, total, audio, progress=progress, out_name="final_short_hookB.mp4")
+    wav.unlink(missing_ok=True)
+    pr = probe(out / "final_short_hookB.mp4")
+    v = next((s_ for s_ in pr.get("streams", []) if s_.get("codec_type") == "video"), {})
+    a = next((s_ for s_ in pr.get("streams", []) if s_.get("codec_type") == "audio"), {})
+    vd, ad = float(v.get("duration") or 0), float(a.get("duration") or 0)
+    ok = bool(v and a and abs(vd - ad) <= 0.15 and abs(vd - total) <= 0.25 and v.get("width") == W)
+    log(f"  encoded final_short_hookB.mp4 ({info['frames']} frames, {vd:.1f}s, check {'OK' if ok else 'FAILED'})")
+    return {"ok": ok, "video_s": vd, "audio_s": ad, "hook": sc["hook_b"], "hook_slot": slots[0],
+            "cards": len(slots), "duplicate_frames": info.get("duplicate_frames", 0)}
+
+
 def run(date_str: str | None = None, progress=None) -> dict:
+    load_env()
     date_str = date_str or today_ist()
     out = day_dir(date_str)
     sc = read_json(out / "script.json")
@@ -862,10 +1322,16 @@ def run(date_str: str | None = None, progress=None) -> dict:
     vdur = media_duration(out / "voiceover.mp3")
     total = round(min(59.0, vdur + 0.8), 3)
     slots = build_slots(sc, timings, total, trends)
+    write_json(out / "storyboard.json", storyboard_doc(sc, slots))
     chunks = build_chunks(timings)
+    want_b = bool(sc.get("hook_b")) and (out / "voice_hookB.mp3").exists() and env("RENDER_HOOK_B") != "0"
+    base_progress = progress
+    prog_a = (lambda f: base_progress(0.6 * f)) if (base_progress and want_b) else base_progress
+    prog_b = (lambda f: base_progress(0.6 + 0.4 * f)) if base_progress else None
     log(f"Stage 4: editing {total:.1f}s Short — {len(slots)} cards, {len(chunks)} caption chunks")
-    audio = mix_audio(out, slots, total)
-    log("  audio mixed (voice -16 dBFS, tension bed -24 dBFS, whooshes + bass drops)")
+    audio = mix_audio(out, slots, total, timings)
+    log("  audio mixed (voice -16 dBFS, tension bed -24 dBFS ducked to -31 under speech, ticks + thump)")
+    progress = prog_a
     cover = make_cover(out, sc)
     log(f"  cover exported: {cover.name}")
     attempts, report, jitter = 0, None, False
@@ -890,6 +1356,29 @@ def run(date_str: str | None = None, progress=None) -> dict:
     report["attempts"] = attempts
     report["slots"] = [{"beat": x["beat"], "type": x["card"].get("type"), "start": round(x["start"], 2),
                         "end": round(x["end"], 2)} for x in slots]
+    keys = [ckey(x["card"]) for x in slots]
+    repeats = sorted({(x["card"].get("title") or x["card"].get("value") or x["card"].get("type")) for x, k in
+                      zip(slots, keys) if keys.count(k) > 1})
+    report["checks"].append({"name": "Every card layout shown once", "ok": not repeats, "kind": "visual",
+                             "detail": "repeated: " + ", ".join(map(str, repeats)) if repeats else
+                             f"{len(slots)} unique exhibits"})
+    report["passed"] = all(c["ok"] for c in report["checks"])
+    if repeats:
+        log(f"  QC: card repeated in the cut: {', '.join(map(str, repeats))}")
+    hb = None
+    if want_b:
+        log("  rendering Hook B variant (same cut, only the first ~3s audio + Exhibit 01 swapped)…")
+        try:
+            hb = render_hook_b(out, sc, timings, trends, progress=prog_b)
+        except Exception as e:                       # the A/B variant never fails the main video
+            log(f"  Hook B render failed: {e}")
+    else:
+        (out / "final_short_hookB.mp4").unlink(missing_ok=True)
+    if hb:
+        report["hook_b"] = {k: v for k, v in hb.items() if k != "hook_slot"}
+        report["checks"].append({"name": "Hook B variant final_short_hookB.mp4", "ok": hb["ok"],
+                                 "detail": f"{hb['video_s']:.2f}s video / {hb['audio_s']:.2f}s audio", "kind": "variant"})
+    write_json(out / "storyboard.json", storyboard_doc(sc, slots, hb["hook_slot"] if hb else None))
     write_json(out / "qc_report.json", report)
     log(f"  QC {'PASSED' if report['passed'] else 'FAILED'} after {attempts} attempt(s)")
     return report
